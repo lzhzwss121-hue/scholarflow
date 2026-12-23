@@ -1,0 +1,355 @@
+/* The shared frame stays fixed; the main pane owns route scrolling. */
+.scholarflow-product-shell {
+  --sf-ink: #1d302b;
+  --sf-ink-muted: #52655e;
+  --sf-ink-subtle: #65766f;
+  --sf-canvas: #fbfcfa;
+  --sf-surface-soft: #f0f4f1;
+  --sf-surface-tint: #f5f8f6;
+  --sf-deep-green: #11614f;
+  --sf-action: #11614f;
+  --sf-action-hover: #0a4c3c;
+  --sf-border: #dde5df;
+  --sf-border-soft: #e6ece7;
+}
+
+.workflow-shell :is(button, select, textarea, a, input):focus-visible {
+  outline: 2px solid var(--sf-action);
+  outline-offset: 2px;
+}
+
+.workflow-rail { background: #f4f6f3; }
+.workflow-rail[aria-hidden="true"] { visibility: hidden; }
+.desk-mark {
+  flex: 0 0 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  color: white;
+  background: var(--sf-deep-green);
+  border-radius: 10px 10px 10px 3px;
+}
+
+.workflow-brand strong {
+  font: 600 19px/1.2 Georgia, serif;
+  letter-spacing: -0.04em;
+}
+
+.workflow-brand small { font-size: 11px; }
+.project-select-label > span,
+.project-select-label > small,
+.workflow-rail-heading,
+.project-select-meta {
+  font-size: 11px;
+  letter-spacing: 0;
+}
+
+.project-select-block select { font-size: 13px; }
+.desk-home {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-height: 39px;
+  padding: 8px 10px;
+  margin-top: 14px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--sf-ink-muted);
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+}
+.desk-home:hover, .desk-home[aria-current] { background: #e2eee6; color: var(--sf-action-hover); }
+.workflow-progress::-webkit-progress-value { background: var(--sf-action); }
+.workflow-step-list { gap: 4px; }
+.workflow-step {
+  grid-template-columns: 22px minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  gap: 3px 6px;
+  min-height: 57px;
+  padding: 9px 7px;
+}
+
+.workflow-step-icon { grid-row: 1 / 3; width: 22px; }
+.workflow-step-copy { display: contents; }
+.workflow-step-copy strong { font-size: 13px; color: var(--sf-ink); }
+.workflow-step-copy small {
+  grid-column: 2 / 4;
+  grid-row: 2;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.workflow-step.active {
+  color: var(--sf-action);
+  background: #e2eee6;
+  box-shadow: none;
+}
+
+.workflow-step.active strong { color: var(--sf-action-hover); }
+.workflow-step .workflow-status {
+  grid-row: 1;
+  grid-column: 3;
+  font-size: 10px;
+  padding: 2px 5px;
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.workflow-status.blocked { background: #edece7; color: #716044; }
+.workflow-header {
+  min-height: 68px;
+  background: #fff;
+  gap: 10px;
+  align-items: center;
+}
+
+.workflow-shell .workflow-header h1 {
+  margin: 2px 0;
+  font-size: clamp(17px, 1.6vw, 21px);
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+.workflow-open-sidebar-button { margin: 0 8px 0 0; }
+.workflow-header-meta { margin-top: 0; gap: 8px; }
+.workflow-header-meta > span {
+  font-size: 11px;
+  letter-spacing: 0;
+  padding-inline: 5px;
+}
+
+.workflow-header-meta .api-chip {
+  font: 500 12px/1.5 var(--sf-font-body, sans-serif);
+  border: 0;
+  background: transparent;
+  margin-right: 4px;
+}
+
+.workflow-header-meta .api-chip::before {
+  content: "";
+  display: inline-block;
+  height: 7px;
+  width: 7px;
+  border-radius: 50%;
+  background: currentColor;
+  margin-right: 6px;
+}
+
+.workflow-header-meta .secondary-command { font-size: 12px; white-space: nowrap; }
+.workflow-header-meta .secondary-command:last-child,
+.desk-primary {
+  border: 1px solid var(--sf-action);
+  background: var(--sf-action);
+  color: #fff;
+}
+
+.workflow-header-meta .secondary-command:last-child:hover,
+.desk-primary:hover:not(:disabled) {
+  background: var(--sf-action-hover);
+  border-color: var(--sf-action-hover);
+  color: white;
+}
+
+/* Project overview */
+.dashboard-workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 22px;
+  margin: 6px auto 0;
+  max-width: 1100px;
+  overflow-wrap: anywhere;
+}
+
+.desk-cover {
+  position: relative;
+  overflow: hidden;
+  padding: clamp(22px, 2.4vw, 34px);
+  border: 1px solid #dce8dc;
+  border-radius: 16px;
+  background: #edf4ed;
+  color: #143d32;
+}
+
+.desk-illustration {
+  width: 37%;
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  pointer-events: none;
+}
+
+.desk-copy { width: 64%; }
+.desk-copy .section-kicker {
+  color: #336755;
+  letter-spacing: 0.15em;
+  font-size: 11px;
+}
+
+.desk-copy h2 {
+  margin: 10px 0 8px;
+  font-size: clamp(26px, 2.35vw, 36px);
+  line-height: 1.32;
+  letter-spacing: -0.02em;
+}
+
+.desk-copy > p:not(.section-kicker) {
+  color: #486259;
+  margin: 0 0 20px;
+  max-width: 55ch;
+  text-wrap: pretty;
+  font-size: 14px;
+  line-height: 1.75;
+  white-space: pre-line;
+}
+
+.desk-library, .desk-library > *, .desk-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.desk-library {
+  flex-wrap: wrap;
+  gap: 10px 22px;
+  font-size: 13px;
+}
+
+.desk-library button {
+  font: inherit;
+  color: var(--sf-action);
+  background: transparent;
+  padding: 4px 0;
+  border: none;
+}
+
+.desk-library button:hover { text-decoration: underline; }
+.desk-library strong { font-size: 17px; font-variant-numeric: tabular-nums; }
+.desk-primary, .agent-action-row .secondary-command {
+  padding: 9px 16px;
+  min-height: 40px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  justify-content: center;
+}
+
+.dashboard-workbench .agent-run-panel {
+  grid-template-columns: minmax(0, 1fr);
+  padding: 24px;
+  border: 1px solid var(--sf-border);
+  border-radius: 16px;
+  background: white;
+  box-shadow: 0 2px 5px #203e3205;
+  color: var(--sf-ink);
+  gap: 16px;
+}
+
+.agent-run-header h2, .desk-guide h2 {
+  font-size: 18px;
+  margin: 0;
+  color: var(--sf-ink);
+}
+
+.agent-run-header h2 small, .desk-run-id {
+  margin-left: 8px;
+  color: var(--sf-ink-subtle);
+  font: 500 12px/1.5 var(--sf-font-mono);
+}
+
+.desk-run-id { display: block; margin: 4px 0 0; }
+.agent-task-field textarea {
+  min-height: 88px;
+  font-weight: 400;
+  padding: 14px 16px;
+  border-color: var(--sf-border);
+  background: var(--sf-surface-tint);
+  color: var(--sf-ink);
+  font-size: 15px;
+  line-height: 1.75;
+}
+
+.agent-task-field textarea:focus { background: white; }
+.agent-action-row { align-items: center; }
+.desk-hint {
+  margin-right: auto;
+  font-size: 13px;
+  color: var(--sf-ink-muted);
+}
+
+.desk-links {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  margin-top: 14px;
+  gap: 14px;
+}
+
+.desk-links button {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px;
+  padding: 18px;
+  border-radius: 12px;
+  border: 1px solid var(--sf-border);
+  background: #fff;
+  text-align: left;
+  color: var(--sf-action);
+}
+
+.desk-links button:not(:disabled):hover {
+  background: #f2f8f3;
+  border-color: #8fb6a6;
+}
+
+.desk-links button:disabled { opacity: 1; cursor: default; }
+.desk-links button svg:last-child { grid-area: 1 / 2; color: var(--sf-ink-subtle); }
+.desk-links strong { grid-column: 1 / -1; color: var(--sf-ink); font-size: 15px; margin-top: 9px; }
+.desk-links span { grid-column: 1 / -1; color: var(--sf-ink-muted); font-size: 13px; line-height: 1.5; }
+.rag-claim-grid article[data-verification-status="supported"][data-verification-method="exact_quote"] {
+  border-color: var(--sf-border);
+  background: var(--sf-surface-tint);
+}
+
+.rag-answer-body p, .rag-citation-buttons button, .rag-evidence-card > p {
+  overflow-wrap: anywhere;
+  max-width: 100%;
+}
+
+.rag-answer-body p { line-height: 1.85; font-size: 15px; max-width: 760px; }
+
+@media (max-width: 1200px) {
+  .workflow-header-meta > span:not(.api-chip) { display: none; }
+  .desk-links { gap: 10px; }
+  .desk-links button { padding: 14px; }
+}
+
+@media (max-width: 1040px) {
+  .desk-links { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .desk-hint { flex-basis: 100%; }
+}
+
+@media (max-width: 720px) {
+  .dashboard-workbench { gap: 16px; }
+  .desk-cover, .dashboard-workbench .agent-run-panel { padding: 18px; }
+  .desk-copy { width: auto; position: relative; }
+  .desk-copy h2 { font-size: 24px; }
+  .desk-illustration { width: 120px; top: 0; bottom: auto; right: 0; }
+  .desk-copy .section-kicker { margin-bottom: 28px; font-size: 10px; }
+  .agent-action-row button { flex: 1; white-space: nowrap; min-height: 44px; padding-inline: 8px; }
+  .agent-run-header { flex-wrap: wrap; gap: 6px; }
+  .agent-plan-list { grid-template-columns: 1fr; }
+  .agent-run-header h2 small { font-size: 11px; }
+  .agent-task-field textarea { font-size: 16px; min-height: 120px; }
+  .workflow-open-sidebar-button { margin-right: 5px; }
+  .workflow-shell .workflow-header h1 { font-size: 16px; }
+  .workflow-header { min-height: 58px; padding-block: 10px; }
+  .workflow-header-meta { margin-top: 0; }
+  .workflow-header-meta .workflow-trace-button { min-height: 38px; padding: 6px 9px; }
+}
+
+@media (max-width: 370px) {
+  .desk-illustration { width: 96px; }
+  .desk-library { gap: 12px; }
+  .desk-links button { padding: 12px; }
+  .workflow-trace-button strong { display: none; }
+}

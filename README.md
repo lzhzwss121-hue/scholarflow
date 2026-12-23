@@ -6,7 +6,9 @@ ScholarFlow 将“输入研究方向”推进为一条可持续的研究流程�
 
 默认入口称为 **Bounded Research Agent**：用户确认后，具备 tool-call 能力的 provider 在预算和 ToolRegistry allowlist 内执行 Observe → Reason → Act；本地 provider 或模型调用失败时回退到固定、可恢复的确定性工具图。它不是无限自治 Agent。证据等级、引用完整性、状态机、拒答和 Experiment readiness 始终由确定性代码决定。
 
-![ScholarFlow 工作台](docs/assets/scholarflow-dashboard.png)
+![ScholarFlow 研究工作台（模拟项目）](docs/assets/scholarflow-workbench.png)
+
+[手机界面预览](docs/assets/scholarflow-mobile.png) · [分阶段修复 Prompt 与回归标准](docs/repair-prompts/README.md)
 
 > ScholarFlow v0.1.0 是 local-first 公开预览版。无需模型 API Key 即可启动；真实论文检索和开放 PDF 下载仍需要网络。
 

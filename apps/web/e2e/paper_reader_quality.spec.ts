@@ -581,6 +581,9 @@ test("uploaded PDF immediately replaces a stale abstract card for the same paper
   await page.goto("/#paper-reader");
   await expect(page.getByRole("heading", { name: "摘要级阅读 · Paper Card" })).toBeVisible();
   await page.locator("details.reader-supplemental-input > summary").click();
+  const upload = page.locator('.pdf-upload-control[aria-label="upload paper PDF"] input[type="file"]');
+  await upload.setInputFiles({ name: "empty.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(0) });
+  await expect(page.getByRole("status").filter({ hasText: "PDF 必须大于 0 字节" })).toBeVisible();
   await page.locator('.pdf-upload-control[aria-label="upload paper PDF"] input[type="file"]').setInputFiles({
     name: "fixture.pdf",
     mimeType: "application/pdf",
@@ -588,6 +591,9 @@ test("uploaded PDF immediately replaces a stale abstract card for the same paper
   });
 
   await expect(page.getByRole("heading", { name: "全文级深读 · Paper Card" })).toBeVisible();
+  await expect(upload).toBeEnabled();
+  await expect(page.getByRole("status").filter({ hasText: "PDF 已解析 14 页" })).toBeVisible();
+  await expect(page.getByText(/PDF 必须大于 0 字节/)).toHaveCount(0);
   await expect(page.locator('.reader-evidence-level.full_text').getByText("已验证 PDF 全文", { exact: true })).toBeVisible();
   await expect(page.getByTestId("paper-research-decision-brief").getByText("可进入人工核验", { exact: true })).toBeVisible();
   await expect(page.getByTestId("paper-research-decision-brief").getByText("全文", { exact: true })).toHaveCount(3);

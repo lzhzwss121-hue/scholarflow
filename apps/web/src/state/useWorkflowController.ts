@@ -121,6 +121,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
   const [selectedPaperId, setSelectedPaperId] = useState("");
   const [paperCardInput, setPaperCardInput] = useState("");
   const [paperCardBusy, setPaperCardBusy] = useState(false);
+  const [paperCardFeedback, setPaperCardFeedback] = useState<WorkflowViewModel["paperCardFeedback"]>(null);
   const [latestPaperCard, setLatestPaperCard] = useState<ApiPaperCard | null>(null);
   const [paperCards, setPaperCards] = useState<ApiPaperCard[]>([]);
   const [decisionGoal, setDecisionGoal] = useState(
@@ -503,6 +504,8 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     setPaperCards([]);
     setSelectedPaperId("");
     setPaperCardBusy(false);
+    setPaperCardFeedback(null);
+    setPaperCardInput("");
     setHydrationWarnings([]);
     setBackendWorkflowSteps([]);
     setLiteratureCoverage({});
@@ -578,7 +581,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
       onSelectView("paper-table");
       setLiteratureQuery(keyword);
       setDirectionInput(keyword);
-      setAgentTask(`请基于「${keyword}」方向，生成一个从文献检索到可验证 gap 的最小科研任务计划。`);
+      setAgentTask(`请检索「${keyword}」相关论文，对比已有方法的局限，提出一个可以验证的研究问题。`);
       setApiMessage(`已创建项目并初始化 session: ${project.id}`);
       await loadProjectResources(project.id, guard);
     } catch (error) {
@@ -726,6 +729,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
   }
 
   async function handleGeneratePaperCard() {
+    setPaperCardFeedback(null);
     if (!activeProject) {
       setApiMessage("没有可写入的后端项目，请先创建或启动 API。");
       return;
@@ -775,32 +779,37 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
   }
 
   async function handlePaperPdfUpload(paperId: string, file: File) {
+    function reportUpload(message: string) {
+      setPaperCardFeedback({ paperId, message });
+      setApiMessage(message);
+    }
+
     if (!activeProject) {
-      setApiMessage("没有可写入的后端项目，请先创建或启动 API。");
+      reportUpload("没有可写入的后端项目，请先创建或启动 API。");
       return;
     }
     if (isDemoProject(activeProject.id)) {
-      blockDemoProjectAction();
+      reportUpload("示例项目只读，请先创建研究项目。");
       return;
     }
     const paper = paperRows.find((item) => item.id === paperId);
     if (!paper) {
-      setApiMessage("当前项目中没有找到这篇论文，无法绑定上传的 PDF。");
+      reportUpload("当前项目中没有找到这篇论文，无法绑定上传的 PDF。");
       return;
     }
     if (!file.name.toLowerCase().endsWith(".pdf") && file.type !== "application/pdf") {
-      setApiMessage("请选择 PDF 文件。");
+      reportUpload("请选择 PDF 文件。");
       return;
     }
     if (file.size === 0 || file.size > 20 * 1024 * 1024) {
-      setApiMessage("PDF 必须大于 0 字节且不超过 20 MB。");
+      reportUpload("PDF 必须大于 0 字节且不超过 20 MB。");
       return;
     }
 
     const projectId = activeProject.id;
     const guard = beginRequest("paper-card");
     setPaperCardBusy(true);
-    setApiMessage(`正在解析 PDF 并重建 Paper Card：${file.name}`);
+    reportUpload("正在解析 PDF 并更新论文卡片…");
     try {
       const extraction = await extractProjectPaperFullText(projectId, paperId, file, { signal: guard.signal });
       if (!guard.isCurrent() || activeProjectIdRef.current !== projectId) {
@@ -814,7 +823,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
         !extraction.card ||
         !extraction.artifact
       ) {
-        setApiMessage(
+        reportUpload(
           extraction.full_text.error || "PDF 没有可解析的文本层；请改用可复制文本的 PDF，或粘贴正文片段。",
         );
         return;
@@ -842,13 +851,13 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
       );
       setLastSavedArtifact(extraction.artifact);
       setPaperCardInput("");
-      setApiMessage(
+      reportUpload(
         `PDF 已解析 ${extraction.full_text.page_count} 页 / ${extraction.full_text.character_count.toLocaleString("zh-CN")} 字符，全文级 Paper Card 已更新。`,
       );
       await loadProjectResources(projectId, guard);
     } catch (error) {
       if (!isAbortError(error) && guard.isCurrent()) {
-        setApiMessage(formatApiFailure(error, "PDF 解析或 Paper Card 生成失败，请检查文件文本层与 API 日志。"));
+        reportUpload(formatApiFailure(error, "PDF 解析或 Paper Card 生成失败，请检查文件文本层与 API 日志。"));
       }
     } finally {
       setPaperCardBusy(false);
@@ -1080,6 +1089,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
   }
 
   const viewModel: WorkflowViewModel = {
+    paperCardFeedback,
     activeArtifact,
     activeProject,
     agentPlan,

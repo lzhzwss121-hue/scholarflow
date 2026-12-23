@@ -103,6 +103,7 @@ export function ProductPaperReaderPanel({
   if (directionPaperId) {
     return (
       <DirectionPaperPage
+        operationMessage={apiMessage}
         canUpload={apiStatus === "online"}
         hasHydratedReview={Boolean(directionReview)}
         isGenerating={isGenerating}
@@ -224,7 +225,7 @@ export function ProductPaperReaderPanel({
             </div>
           </div>
 
-          {isGenerating ? <OperationStatusNote apiStatus={apiStatus} message={apiMessage} /> : null}
+          {apiMessage ? <div role="status"><OperationStatusNote apiStatus={apiStatus} message={apiMessage} /></div> : null}
 
           <div className="reader-tags">
             {signalTags.length ? (
@@ -752,6 +753,7 @@ function buildPaperDecisionBrief(card: ApiPaperCard | null): {
 }
 
 function DirectionPaperPage({
+  operationMessage,
   canUpload,
   hasHydratedReview,
   isGenerating,
@@ -765,6 +767,7 @@ function DirectionPaperPage({
 }: {
   canUpload: boolean;
   hasHydratedReview: boolean;
+  operationMessage: string;
   isGenerating: boolean;
   onBack: () => void;
   onOpenEvidenceInput: () => void;
@@ -810,6 +813,7 @@ function DirectionPaperPage({
         </div>
       </header>
 
+      {operationMessage ? <p className="project-status-note" role="status">{operationMessage}</p> : null}
       {reading ? (
         <DirectionPaperDetail
           canUpload={canUpload}

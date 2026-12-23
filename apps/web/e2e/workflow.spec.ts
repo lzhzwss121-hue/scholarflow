@@ -41,6 +41,26 @@ test("shows an API offline notice instead of implying empty data", async ({ page
   await expect(page.getByText("当前不是“没有论文”，而是前端无法读取真实 paper table。")).toBeVisible();
 });
 
+test("mobile workspace separates onboarding from an active task and restores trace focus", async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route("**/health", (route) => route.fulfill({ json: { status: "ok", service: "scholarflow-api", version: "0.1.0" } }));
+  await page.route("**/projects", (route) => route.fulfill({ json: [] }));
+  await page.goto("/#dashboard");
+  await expect(page.getByRole("heading", { name: "开始你的研究" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "生成计划" })).toHaveCount(0);
+  const trace = page.getByRole("button", { name: /研究轨迹/ });
+  await trace.click();
+  await expect(page.locator(".workflow-inspector")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(trace).toBeFocused();
+  await page.getByRole("button", { name: "展开工作流侧栏" }).click();
+  await expect(page.locator(".workflow-rail")).toBeInViewport();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".workflow-rail")).not.toBeInViewport();
+  await page.getByRole("button", { name: "新建研究项目" }).click();
+  await expect(page.getByRole("heading", { name: "新建科研项目" })).toBeVisible();
+});
+
 test("empty user project paper table does not show mock or demo papers", async ({ page }) => {
   const project = {
     id: "project_e2e_empty",
@@ -668,7 +688,7 @@ test("agent execute refreshes timeline artifacts and keeps partial blocked workf
         run_id: "run_e2e_agent_execute",
         project_id: project.id,
         session_id: project.active_session_id,
-        task: "Run the evidence faithfulness workflow",
+        task: route.request().postDataJSON().task,
         provider: "local:deterministic-workflow-v1",
         run_kind: "research_workflow",
         execution_mode: "deterministic_tool_graph",
@@ -809,6 +829,12 @@ test("agent execute refreshes timeline artifacts and keeps partial blocked workf
   await expect(agentPanel.getByText("模型 provider：Local fallback / missing_api_key")).toBeVisible();
   await expect(agentPanel.getByText("未向外部模型发送数据。")).toBeVisible();
   await expect(agentPanel).toContainText("确定性工具图");
+  const task = agentPanel.getByRole("textbox", { name: "任务" });
+  const plannedTask = await task.inputValue();
+  await task.fill("切换到另一个研究问题");
+  await expect(agentPanel.getByText("任务或项目已变更，请重新生成计划。")).toBeVisible();
+  await expect(agentPanel.getByRole("button", { name: "确认执行", exact: true })).toBeDisabled();
+  await task.fill(plannedTask);
   await expect(agentPanel.getByRole("button", { name: "确认执行", exact: true })).toBeEnabled();
   await agentPanel.getByRole("button", { name: "确认执行", exact: true }).click();
 
@@ -893,7 +919,7 @@ test("agent polling stops when the workflow controller unmounts", async ({ page 
         run_id: "run_e2e_agent_poll_cleanup",
         project_id: project.id,
         session_id: project.active_session_id,
-        task: "Keep the workflow running",
+        task: route.request().postDataJSON().task,
         provider: "local:deterministic-workflow-v1",
         run_kind: "research_workflow",
         execution_mode: "deterministic_tool_graph",
@@ -1044,7 +1070,7 @@ test("agent execute displays completed_with_warnings distinctly", async ({ page 
         run_id: "run_e2e_agent_warnings",
         project_id: project.id,
         session_id: project.active_session_id,
-        task: "Run workflow",
+        task: route.request().postDataJSON().task,
         provider: "local",
         status: "planned",
         rationale: "Run real tools.",
@@ -1162,7 +1188,7 @@ test("agent execute can be cancelled from the run panel", async ({ page }) => {
         run_id: "run_e2e_agent_cancel",
         project_id: project.id,
         session_id: project.active_session_id,
-        task: "Run workflow",
+        task: route.request().postDataJSON().task,
         provider: "local",
         status: "planned",
         rationale: "Run real tools.",
@@ -1270,6 +1296,13 @@ test("workflow shell exposes core steps without synthetic rows", async ({ page }
   });
 
   await page.goto("/");
+  await expect(page.getByRole("button", { name: "生成计划", exact: true })).toBeInViewport();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByRole("textbox", { name: "任务" })).toBeInViewport();
+  const workbench = page.locator(".dashboard-workbench");
+  expect(await workbench.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "展开工作流侧栏" }).click();
   for (const label of ["新建项目", "Paper Table", "Direction Review", "Deep Paper Card", "Paper Memory", "Gap Board", "Experiment Plan"]) {
     await expect(page.locator(".workflow-step", { hasText: label })).toBeVisible();
   }
@@ -1358,6 +1391,12 @@ test("project switch ignores stale resource responses", async ({ page }) => {
   await expect(page.getByText(paperB.title, { exact: true })).toBeVisible();
   await page.waitForTimeout(900);
   await expect(page.getByText(paperA.title, { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "项目总览" }).click();
+  const task = page.getByRole("textbox", { name: "任务" });
+  await task.fill("只在项目 B 中使用的任务");
+  await page.getByRole("combobox", { name: "项目", exact: true }).selectOption(projectA.id);
+  await expect(page.getByRole("heading", { name: projectA.title })).toBeVisible();
+  await expect(task).not.toHaveValue("只在项目 B 中使用的任务");
 });
 
 test("project switch clears project-specific retrieval state", async ({ page }) => {

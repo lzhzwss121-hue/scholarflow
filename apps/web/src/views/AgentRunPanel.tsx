@@ -1,4 +1,4 @@
-import { BrainCircuit, Play, X } from "lucide-react";
+import { ListChecks, Play, X } from "lucide-react";
 import type {
   ApiAgentPlanResponse,
   ApiAgentPlanStep,
@@ -39,28 +39,33 @@ export function AgentRunPanel({
   const isDemo = isDemoProject(activeProject);
   const visibleRunStatus = agentRunStatus?.status ?? agentPlan?.status ?? "idle";
   const isRunning = visibleRunStatus === "running";
-  const canPlan = !isDemo && !agentBusy && apiStatus === "online" && agentTask.trim().length > 0;
-  const canExecute = Boolean(
-    agentPlan &&
-      !["running", "completed", "completed_with_warnings", "partial", "failed", "cancelled"].includes(visibleRunStatus) &&
-      !agentBusy &&
-      apiStatus === "online" &&
-      !isDemo,
+  const canPlan = Boolean(
+    activeProject && !isDemo && !agentBusy && !isRunning && apiStatus === "online" && agentTask.trim(),
   );
+  const stalePlan =
+    agentPlan &&
+    visibleRunStatus === "planned" &&
+    (agentPlan.task.trim() !== agentTask.trim() || agentPlan.project_id !== activeProject?.id);
+  const canExecute = canPlan && visibleRunStatus === "planned" && !stalePlan;
   const canCancel = Boolean(agentPlan && isRunning && apiStatus === "online" && !isDemo);
   const isDemoMode = Boolean(agentPlan?.steps.some((step) => step.tool === "search_mock_papers"));
   const disabledReason = isDemo
-    ? "Demo 项目是只读 preview，不会执行真实 Research Workflow 工具链。请创建真实项目。"
+    ? "示例项目只读，请先创建研究项目。"
     : apiStatus !== "online"
       ? "API 未连接。"
-      : "";
+      : !agentTask.trim() ? "请填写研究任务。" : "";
+  const planHint = stalePlan
+    ? "任务或项目已变更，请重新生成计划。"
+    : isRunning
+      ? "取消后，当前工具结束时停止。"
+      : canExecute ? "请核对下方计划，确认后开始执行。" : "先生成计划，确认后再执行研究步骤。";
 
   return (
     <section className="agent-run-panel" aria-label="research workflow run">
       <div className="agent-run-header">
         <div>
-          <p className="section-kicker">Bounded Research Agent</p>
-          <h2>{agentPlan ? `Run ${agentPlan.run_id}` : "Research Workflow Task"}</h2>
+          <h2>研究任务 <small>Research Agent</small></h2>
+          {agentPlan ? <span className="desk-run-id">Run {agentPlan.run_id}</span> : null}
         </div>
         <div className="agent-run-badges">
           {agentPlan ? (
@@ -68,38 +73,48 @@ export function AgentRunPanel({
               {isDemoMode ? "Demo Mode" : "Real Tools"}
             </span>
           ) : null}
-          <span className={`run-status ${visibleRunStatus}`}>{visibleRunStatus}</span>
+          {agentPlan ? <span className={`run-status ${visibleRunStatus}`}>{visibleRunStatus}</span> : null}
         </div>
       </div>
 
       <label className="agent-task-field">
-        任务
-        <textarea value={agentTask} onChange={(event) => onAgentTaskChange(event.target.value)} />
+        <textarea
+          aria-label="任务"
+          aria-describedby="task-hint"
+          placeholder="输入研究问题、范围和要验证的假设…"
+          readOnly={isDemo || isRunning || agentBusy}
+          value={agentTask}
+          onChange={(event) => onAgentTaskChange(event.target.value)}
+        />
       </label>
 
       <div className="agent-action-row">
+        <span className="desk-hint" id="task-hint" aria-live="polite">{disabledReason || planHint}</span>
         <button
-          className="secondary-command"
+          className={canExecute ? "secondary-command" : "desk-primary"}
           disabled={!canPlan}
           title={disabledReason}
           type="button"
           onClick={onCreateAgentPlan}
         >
-          <BrainCircuit size={17} />
+          <ListChecks size={17} />
           生成计划
         </button>
-        <button className="secondary-command" disabled={!canExecute} title={disabledReason} type="button" onClick={onExecuteAgentRun}>
+        <button className={canExecute ? "desk-primary" : "secondary-command"} disabled={!canExecute} title={disabledReason} type="button" onClick={onExecuteAgentRun}>
           <Play size={17} />
           {isRunning ? "执行中" : "确认执行"}
         </button>
-        <button className="secondary-command" disabled={!canCancel} title={canCancel ? "当前 tool 完成后停止后续步骤。" : disabledReason || "只有 running 状态可以取消。"} type="button" onClick={onCancelAgentRun}>
-          <X size={17} />
-          取消运行
-        </button>
+        {isRunning ? (
+          <button className="secondary-command" disabled={!canCancel} type="button" onClick={onCancelAgentRun}>
+            <X size={17} />
+            取消运行
+          </button>
+        ) : null}
       </div>
 
       {agentPlan ? (
         <div className="agent-plan-box">
+          <p><strong>计划对应的任务：</strong>{agentPlan.task}</p>
           <p>{agentPlan.rationale}</p>
           <div className="agent-run-progress" aria-label="model provider status">
             <strong>

@@ -43,7 +43,7 @@ type AgentRunControllerOptions = {
 };
 
 const INITIAL_AGENT_TASK =
-  "请根据我的研究方向，生成一个从文献检索到可验证 gap 的最小科研任务计划。";
+  "请根据我的研究方向检索相关论文，对比已有方法的局限，提出一个可以验证的研究问题。";
 
 export function useAgentRunController({
   activeProject,
@@ -205,6 +205,10 @@ export function useAgentRunController({
       setApiMessage("请先生成 Research Plan。");
       return;
     }
+    if (agentPlan.project_id !== activeProjectIdRef.current || agentPlan.task.trim() !== agentTask.trim()) {
+      setApiMessage("任务或项目已变更，请重新生成计划。");
+      return;
+    }
     if (
       isDemoProject(agentPlan.project_id) ||
       isDemoProject(activeProject)
@@ -305,6 +309,7 @@ export function useAgentRunController({
 
   function reset() {
     stopPolling();
+    setAgentTask(INITIAL_AGENT_TASK);
     setAgentPlan(null);
     setAgentRunStatus(null);
     setAgentRunWarnings([]);

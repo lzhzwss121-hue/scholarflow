@@ -58,6 +58,7 @@ export type WorkflowViewModel = {
   agentRunStatus: ApiAgentRunStatusResponse | null;
   agentTask: string;
   apiMessage: string;
+  paperCardFeedback: { paperId: string; message: string } | null;
   apiStatus: ApiStatus;
   artifactCount: number;
   artifactDraft: ArtifactContent | null;

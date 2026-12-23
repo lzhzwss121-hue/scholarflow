@@ -1,10 +1,11 @@
-import { type ReactNode, type Ref, useEffect, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
+  BookOpenText,
+  PanelLeftOpen,
   ChevronLeft,
   FileText,
+  LayoutDashboard,
   Plus,
   X,
 } from "lucide-react";
@@ -56,6 +57,9 @@ export function WorkflowShell({
     typeof window === "undefined" ? true : window.innerWidth > 860,
   );
   const [inspectorOpen, setInspectorOpen] = useState(false);
+  const traceTrigger = useRef<HTMLButtonElement>(null);
+  const traceClose = useRef<HTMLButtonElement>(null);
+  const dashboard = activeView === "dashboard";
   const verifiedReaderCard =
     activeView === "paper-reader" &&
     viewModel.latestPaperCard?.evidence_qualification?.level === "full_text" &&
@@ -66,11 +70,13 @@ export function WorkflowShell({
   const currentNotices = verifiedReaderCard
     ? viewModel.warnings.filter((notice) => !isSupersededFullTextNotice(notice.message))
     : viewModel.warnings;
-  const latestRawNotice = currentNotices[0] ?? null;
+  // The dashboard has a dedicated offline callout, not a generic diagnostic.
+  const latestRawNotice = currentNotices.find((notice) => !dashboard || notice.id !== "api-offline");
   const latestNotice = latestRawNotice
     ? { ...latestRawNotice, message: summarizeWorkflowNotice(latestRawNotice.message) }
     : null;
   const activeStep = viewModel.workflowSteps.find((step) => step.id === activeView);
+  const apiLabel = { online: "在线", offline: "离线", checking: "连接中" }[viewModel.apiStatus];
   const completedStepCount = viewModel.workflowSteps.filter((step) => step.status === "complete").length;
   const partialStepCount = viewModel.workflowSteps.filter((step) => step.status === "partial").length;
   const progressValue = completedStepCount + partialStepCount * 0.5;
@@ -89,6 +95,21 @@ export function WorkflowShell({
     return () => window.removeEventListener("resize", handleResize);
   }, []);
 
+  useEffect(() => {
+    if (inspectorOpen) traceClose.current?.focus({ preventScroll: true });
+    function onKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (inspectorOpen) {
+        setInspectorOpen(false);
+        traceTrigger.current?.focus({ preventScroll: true });
+      } else if (window.innerWidth <= 860) {
+        setSidebarOpen(false);
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [inspectorOpen]);
+
   function selectView(view: ViewId) {
     onSelectView(view);
     if (typeof window !== "undefined" && window.innerWidth <= 860) {
@@ -98,15 +119,13 @@ export function WorkflowShell({
 
   return (
     <div className={`workflow-shell ${sidebarOpen ? "sidebar-open" : "sidebar-collapsed"} ${inspectorOpen ? "inspector-open" : ""}`}>
-      <aside className="workflow-rail" aria-label="workflow steps">
+      <aside className="workflow-rail" aria-label="workflow steps" aria-hidden={!sidebarOpen}>
         <div className="workflow-brand-row">
-          <button className="workflow-brand" type="button" onClick={() => selectView("dashboard")}>
-            <span className="sf-logo small" aria-hidden="true">
-              <span>S</span>
-            </span>
+          <button className="workflow-brand" title="返回研究工作台" type="button" onClick={() => selectView("dashboard")}>
+            <span className="desk-mark" aria-hidden="true"><BookOpenText size={21} /></span>
             <span>
               <strong>ScholarFlow</strong>
-              <small>Research workspace</small>
+              <small>研究工作台</small>
             </span>
           </button>
           <button
@@ -121,15 +140,18 @@ export function WorkflowShell({
 
         <label className="project-select-block">
           <span className="project-select-label">
-            <span>Active project</span>
-            <small>{viewModel.projects.length} local</small>
+            <span>当前项目</span>
+            <small>本地 {viewModel.apiStatus === "online" ? viewModel.projects.length : "—"}</small>
           </span>
           <select
             aria-label="项目"
             value={viewModel.activeProject?.id ?? ""}
-            onChange={(event) => actions.onSelectProject(event.target.value)}
+            onChange={(event) => {
+              actions.onSelectProject(event.target.value);
+              if (window.innerWidth <= 860) setSidebarOpen(false);
+            }}
           >
-            <option value="">创建真实项目开始</option>
+            <option value="">选择研究项目</option>
             {viewModel.projects.map((project) => (
               <option key={project.id} value={project.id}>
                 {isDemoProject(project) ? "Demo 项目（示例，不代表真实 workflow）: " : ""}
@@ -140,12 +162,21 @@ export function WorkflowShell({
           <small className="project-select-meta">
             {viewModel.activeProject
               ? `${viewModel.activeProject.field || "General research"} · ${formatProjectStage(viewModel.activeProject.stage)}`
-              : "No demo auto-selection"}
+              : "示例项目仅供预览"}
           </small>
         </label>
 
+        <button
+          className="desk-home"
+          aria-current={dashboard ? "page" : undefined}
+          type="button"
+          onClick={() => selectView("dashboard")}
+        >
+          <LayoutDashboard size={17} /> 项目总览
+        </button>
+
         <div className="workflow-rail-heading">
-          <span>Research pipeline</span>
+          <span>研究流程</span>
           <strong>
             {completedStepCount}/{viewModel.workflowSteps.length}
           </strong>
@@ -158,9 +189,9 @@ export function WorkflowShell({
         />
 
         <nav className="workflow-step-list">
-          {viewModel.workflowSteps.map((step, index) => {
+          {viewModel.workflowSteps.map((step) => {
             const Icon = navIcons[step.id];
-            const isActive = step.id === activeView || (activeView === "paper-reader" && step.id === "paper-reader");
+            const isActive = step.id === activeView;
             return (
               <button
                 className={isActive ? "workflow-step active" : "workflow-step"}
@@ -172,10 +203,9 @@ export function WorkflowShell({
                 onClick={() => selectView(step.id)}
               >
                 <span className="workflow-step-icon" aria-hidden="true">
-                  <Icon size={16} />
-                  <small>{String(index + 1).padStart(2, "0")}</small>
+                  <Icon size={18} />
                 </span>
-                <span>
+                <span className="workflow-step-copy">
                   <strong>{step.label}</strong>
                   <small title={step.summary}>{step.summary}</small>
                 </span>
@@ -188,7 +218,7 @@ export function WorkflowShell({
         <footer className="workflow-rail-footer">
           <span>
             <i aria-hidden="true" />
-            Local-first workspace
+            本地工作区
           </span>
           <small>v{SCHOLARFLOW_VERSION}</small>
         </footer>
@@ -204,36 +234,33 @@ export function WorkflowShell({
                 type="button"
                 onClick={() => setSidebarOpen(true)}
               >
-                <ArrowRight size={16} />
+                <PanelLeftOpen size={18} />
               </button>
             ) : null}
-            <p className="section-kicker">
-              Workspace <span aria-hidden="true">/</span> {activeStep?.label ?? "Project overview"}
-            </p>
-            <h1 title={viewModel.activeProject?.title ?? "创建真实项目开始"}>
-              {viewModel.activeProject?.title ?? "创建真实项目开始"}
+            {!dashboard && <p className="section-kicker">{activeStep?.label}</p>}
+            <h1>
+              {dashboard ? "研究工作台" : viewModel.activeProject?.title ?? "研究工作区"}
             </h1>
-            <span className="workflow-header-description">
-              {viewModel.activeProject
-                ? isDemoProject(viewModel.activeProject)
-                  ? "Demo 项目仅用于界面预览，不代表真实 workflow 输出"
-                  : viewModel.activeProject.workflow
-                : "Demo 不会被自动选择；创建项目后开始真实科研工作流"}
-            </span>
+            {isDemoProject(viewModel.activeProject) && <span className="workflow-header-description">Demo 项目仅用于界面预览，不代表真实 workflow 输出</span>}
           </div>
           <div className="workflow-header-meta">
-            <span className={`api-chip ${viewModel.apiStatus}`}>{viewModel.apiStatus}</span>
-            <span data-testid="project-saved-paper-count" title="项目已保存论文：当前项目中已持久化并去重的论文总数。">
-              项目已保存 {viewModel.paperRows.length}
-            </span>
-            <span data-testid="current-search-returned-count" title="当前检索返回：最近一轮 Literature Search 通过相关性门槛后返回的论文数。">
-              当前检索返回 {returnedCount}
-            </span>
-            <span data-testid="current-direction-read-count" title="当前方向已读：最近一轮 Direction Review 已生成结构化阅读记录的强/中相关论文数。">
-              当前方向已读 {directionReadCount}
-            </span>
-            <span title="保存在当前项目 SQLite 工作区中的 artifact 数。">{viewModel.artifactCount} 个产物</span>
+            <span className={`api-chip ${viewModel.apiStatus}`}>API {apiLabel}</span>
+            {!dashboard && viewModel.activeProject && viewModel.apiStatus === "online" && (
+              <>
+                <span data-testid="project-saved-paper-count" title="当前项目中已持久化并去重的论文总数。">
+                  项目已保存 {viewModel.paperRows.length}
+                </span>
+                <span data-testid="current-search-returned-count" title="最近一轮检索通过相关性门槛后返回的论文数。">
+                  当前检索返回 {returnedCount}
+                </span>
+                <span data-testid="current-direction-read-count" title="最近一轮方向精读已生成阅读记录的强/中相关论文数。">
+                  当前方向已读 {directionReadCount}
+                </span>
+                <span title="保存在当前项目中的产物数。">{viewModel.artifactCount} 个产物</span>
+              </>
+            )}
             <button
+              ref={traceTrigger}
               aria-expanded={inspectorOpen}
               className="secondary-command compact workflow-trace-button"
               type="button"
@@ -254,13 +281,6 @@ export function WorkflowShell({
           <div className={`workflow-latest-notice ${latestNotice.kind}`}>
             <AlertTriangle size={16} />
             <span>{latestNotice.message}</span>
-          </div>
-        ) : activeStep ? (
-          <div className="workflow-latest-notice info">
-            <CheckCircle2 size={16} />
-            <span>
-              当前步骤：{activeStep.label} · {activeStep.status}
-            </span>
           </div>
         ) : null}
 
@@ -292,6 +312,7 @@ export function WorkflowShell({
             <h2>Evidence context</h2>
           </div>
           <button
+            ref={traceClose}
             aria-label="关闭研究轨迹"
             className="workflow-shell-icon-button"
             type="button"

@@ -4,7 +4,6 @@ import { ViewErrorBoundary } from "./components/ViewErrorBoundary";
 import { useWorkflowController } from "./lib/workflowService";
 import { useRouteScrollEffects } from "./state/useRouteScrollEffects";
 import { ActiveView, WorkflowShell } from "./views/ProductViews";
-import "./styles.css";
 
 const productViewIds: ViewId[] = [
   "dashboard",
@@ -195,6 +194,7 @@ export function App() {
             onSelectView={setActiveViewAndHash}
             paperRows={viewModel.paperRows}
             paperCardBusy={viewModel.busy.paperCard}
+            paperCardFeedback={viewModel.paperCardFeedback}
             paperCardInput={viewModel.paperCardInput}
             projectCount={viewModel.projectCount}
             researchDecision={viewModel.researchDecision}

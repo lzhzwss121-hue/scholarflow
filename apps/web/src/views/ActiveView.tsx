@@ -6,7 +6,7 @@ import type {
 } from "@scholarflow/schemas";
 import { ApiOfflineNotice } from "../components/ApiOfflineNotice";
 import type { PaperRow, ViewId } from "../mockData";
-import type { ApiStatus, ProjectDraft } from "../types/workflow";
+import type { ApiStatus, ProjectDraft, WorkflowViewModel } from "../types/workflow";
 import { DirectionReviewView } from "./DirectionReviewView";
 import { ExperimentPlannerView } from "./ExperimentPlannerView";
 import { GapBoardView } from "./GapBoardView";
@@ -85,6 +85,7 @@ export interface ActiveViewProps {
   onSelectView: (view: ViewId) => void;
   paperRows: PaperRow[];
   paperCardBusy: boolean;
+  paperCardFeedback: WorkflowViewModel["paperCardFeedback"];
   paperCardInput: string;
   projectCount: number;
   researchDecision: ApiResearchDecisionResponse | null;
@@ -155,6 +156,7 @@ export function ActiveView({
   onSelectView,
   paperRows,
   paperCardBusy,
+  paperCardFeedback,
   paperCardInput,
   projectCount,
   researchDecision,
@@ -162,6 +164,10 @@ export function ActiveView({
   view,
 }: ActiveViewProps) {
   const offlineNotice = apiStatus === "offline" && coreViews.has(view) ? <ApiOfflineNotice /> : null;
+  const readerPaperId = directionPaperRouteId || selectedPaperId || paperRows[0]?.id;
+  const readerMessage = paperCardFeedback
+    ? (paperCardFeedback.paperId === readerPaperId ? paperCardFeedback.message : "")
+    : (paperCardBusy ? apiMessage : "");
 
   switch (view) {
     case "new-project":
@@ -210,7 +216,7 @@ export function ActiveView({
           {offlineNotice}
           <ProductPaperReaderView
             activeProject={activeProject}
-            apiMessage={apiMessage}
+            apiMessage={readerMessage}
             artifactCount={artifactCount}
             apiStatus={apiStatus}
             card={latestPaperCard}

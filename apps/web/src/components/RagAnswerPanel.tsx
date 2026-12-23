@@ -30,17 +30,32 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
     );
   }
 
+  if (result.status === "failed") {
+    return (
+      <section className="rag-empty-panel" aria-label="rag answer failed">
+        <AlertTriangle size={22} />
+        <div>
+          <h2>本次问答失败</h2>
+          <p>请检查运行记录后重试。本次失败不能用于判断论文中是否有相关证据。</p>
+          <AnswerBoundaries result={result} />
+          <WarningList title="运行状态" items={result.warnings} />
+        </div>
+      </section>
+    );
+  }
+
   if (result.status === "no_reliable_hit" || result.answer_kind === "no_answer") {
     return (
       <section className="rag-empty-panel" aria-label="rag no reliable hit">
         <AlertTriangle size={22} />
         <div>
-          <p className="section-kicker">No reliable chunk</p>
+          <p className="section-kicker">未生成回答</p>
           <h2>当前原文索引无法可靠回答</h2>
-          <p>{result.unanswered_parts[0] || "没有 chunk 达到相关性门槛，系统未生成答案。"}</p>
+          {!result.unanswered_parts.length ? <p>没有达到相关性门槛的证据，系统未生成答案。</p> : null}
+          <AnswerBoundaries result={result} />
           <ul>
-            <li>先在 Paper Table 检索更直接相关的论文。</li>
-            <li>上传关键论文 PDF，把 abstract_only 升级为 full_text。</li>
+            <li>先在论文库检索更直接相关的论文。</li>
+            <li>上传关键论文的 PDF，补充摘要中缺少的原文细节。</li>
             <li>在问题中写明任务对象、数据集、指标或失败模式。</li>
           </ul>
           <RetrievalExplanation result={result} compact />
@@ -52,49 +67,59 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
   }
 
   const usedCitations = new Set(result.citation_validation.used_citation_ids);
+  const citationNumbers = new Map(result.citations.map((citation, i) => [citation.citation_id, i + 1]));
   return (
     <section className="rag-answer-workspace" aria-label="evidence grounded rag answer">
       <header className="rag-answer-heading">
         <div>
-          <p className="section-kicker">Evidence-grounded RAG</p>
-          <h2>{result.question}</h2>
-          <p>
-            {result.answer_kind === "grounded_synthesis"
-              ? "回答正文只包含逐字原文、可靠语义检查或人工确认直接支持的内容。"
-              : "当前显示逐字证据摘录，没有把摘录扩写成未经支持的结论。"}
+          <p className="section-kicker">
+            {result.answer_kind === "grounded_synthesis" ? "综合回答" : "原文摘录"}
           </p>
+          <h2>{result.question}</h2>
+          <p>逐字匹配只说明文字一致，不代表原文支持该结论，也不证明结论真实。</p>
         </div>
         <div className="rag-status-cluster" aria-label="rag answer status">
-          <span data-status={result.status}>{result.status}</span>
-          <span>{result.retrieval.retrieval_mode}</span>
-          <span>{result.citations.length} citations</span>
-          <span>{result.claims.length} claims</span>
+          <span data-status={result.status}>
+            {result.status === "complete" ? "已回答" : "部分回答"}
+          </span>
+          <span>{result.retrieval.retrieval_mode === "hybrid" ? "混合检索" : "关键词检索"}</span>
+          <span>{result.citations.length} 条证据</span>
+          <span>{result.claims.length} 条主张</span>
+          <span>{result.external_data_transfer ? "本次存在外部数据传输" : "本次全部在本机处理"}</span>
         </div>
       </header>
-
-      <div className="rag-provenance-strip">
-        <ShieldCheck size={16} />
-        <span>
-          生成：{result.generation_provider || "未调用"}
-          {result.generation_model ? ` / ${result.generation_model}` : ""}
-        </span>
-        <span>
-          向量：{result.retrieval.provider || "未启用"} / {result.retrieval.embedding_model || "lexical only"}
-        </span>
-        <span>{result.external_data_transfer ? "本次存在外部数据传输" : "本次全部在本机处理"}</span>
-      </div>
-
-      <RetrievalExplanation result={result} />
-
-      <RagQualityPanel assessment={result.quality_assessment ?? null} />
 
       <div className="rag-answer-body">
         <p>{result.answer}</p>
       </div>
 
+      <AnswerBoundaries result={result} />
+
+      {result.citation_validation.rejected_claim_count > 0 ? (
+        <div className="rag-validation-warning">
+          <AlertTriangle size={17} />
+          <span>
+            已拒绝 {result.citation_validation.rejected_claim_count} 条未通过证据校验的模型主张；
+            它们没有进入上方回答。
+          </span>
+        </div>
+      ) : null}
+
+      <div className="rag-evidence-heading">
+        <div>
+          <ShieldCheck size={18} />
+          <h3>逐条核对主张</h3>
+        </div>
+        <span>选择证据编号，跳转到对应原文</span>
+      </div>
+
       <div className="rag-claim-grid" aria-label="rag claim verification results">
         {result.claims.map((claim, index) => (
-          <article data-verification-status={claim.verification.status} key={claim.id}>
+          <article
+            data-verification-status={claim.verification.status}
+            data-verification-method={claim.verification.method}
+            key={claim.id}
+          >
             <div className="rag-claim-header">
               <span>{String(index + 1).padStart(2, "0")}</span>
               <strong>{formatClaimVerificationStatus(claim.verification)}</strong>
@@ -115,59 +140,58 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
               </p>
             ) : null}
             <div className="rag-citation-buttons">
-              {claim.citation_ids.map((citationId) => (
-                <button
-                  key={citationId}
-                  type="button"
-                  onClick={() => focusCitation(citationId)}
-                >
-                  [{shortCitation(citationId)}]
-                </button>
-              ))}
+              {claim.citation_ids.map((citationId) => {
+                const number = citationNumbers.get(citationId);
+                return (
+                  <button
+                    key={citationId}
+                    type="button"
+                    aria-controls={number ? citationDomId(citationId) : undefined}
+                    disabled={!number}
+                    onClick={() => focusCitation(citationId)}
+                  >
+                    {number ? `查看证据 ${number}` : "原文缺失"} · [{shortCitation(citationId)}]
+                  </button>
+                );
+              })}
             </div>
           </article>
         ))}
       </div>
 
-      {result.unanswered_parts.length || result.limitations.length ? (
-        <div className="rag-boundary-grid">
-          <BoundaryList title="当前仍不能回答" items={result.unanswered_parts} />
-          <BoundaryList title="证据与生成边界" items={result.limitations} />
-        </div>
-      ) : null}
-
       <div className="rag-evidence-heading">
         <div>
           <BookOpenText size={18} />
-          <div>
-            <p className="section-kicker">Citation inspector</p>
-            <h3>逐条核对引用原文</h3>
-          </div>
+          <h3>逐条核对引用原文</h3>
         </div>
         <span>
-          used {usedCitations.size} / available {result.citation_validation.available_citation_ids.length}
+          已引用 {usedCitations.size} / 可用 {result.citation_validation.available_citation_ids.length}
         </span>
       </div>
 
       <div className="rag-evidence-list" aria-label="rag citation evidence">
-        {result.citations.map((citation) => (
+        {result.citations.map((citation, index) => (
           <CitationEvidenceCard
             citation={citation}
+            citationNumber={index + 1}
             isUsed={usedCitations.has(citation.citation_id)}
             key={citation.citation_id}
           />
         ))}
       </div>
 
-      {result.citation_validation.rejected_claim_count > 0 ? (
-        <div className="rag-validation-warning">
-          <AlertTriangle size={17} />
-          <span>
-            已拒绝 {result.citation_validation.rejected_claim_count} 条未通过证据校验的模型主张；
-            它们没有进入上方回答。
-          </span>
-        </div>
-      ) : null}
+      <div className="rag-provenance-strip">
+        <FileSearch size={16} />
+        <span>
+          生成：{result.generation_provider || "未调用"}
+          {result.generation_model ? ` / ${result.generation_model}` : ""}
+        </span>
+        <span>
+          向量：{result.retrieval.provider || "未启用"} / {result.retrieval.embedding_model || "lexical only"}
+        </span>
+      </div>
+      <RetrievalExplanation result={result} />
+      <RagQualityPanel assessment={result.quality_assessment ?? null} />
       <WarningList title="RAG 状态" items={result.warnings} />
     </section>
   );
@@ -282,9 +306,11 @@ function RagQualityPanel({
 
 function CitationEvidenceCard({
   citation,
+  citationNumber,
   isUsed,
 }: {
   citation: ApiRagSearchHit;
+  citationNumber: number;
   isUsed: boolean;
 }) {
   const pageLabel =
@@ -303,6 +329,7 @@ function CitationEvidenceCard({
       tabIndex={-1}
     >
       <div className="rag-evidence-meta">
+        <span>证据 {citationNumber}</span>
         <span>{isUsed ? "已引用" : "候选证据"}</span>
         <span data-match-strength={matchStrength}>{formatMatchStrength(matchStrength)}</span>
         <span>{formatEvidenceLevel(citation.evidence_level)}</span>
@@ -422,6 +449,18 @@ function formatRagFacet(facet: string) {
   }[facet] ?? facet;
 }
 
+function AnswerBoundaries({ result }: { result: ApiRagAnswerResponse }) {
+  if (!result.unanswered_parts.length && !result.limitations.length) {
+    return null;
+  }
+  return (
+    <div className="rag-boundary-grid">
+      <BoundaryList title="当前仍不能回答" items={result.unanswered_parts} />
+      <BoundaryList title="证据与生成边界" items={result.limitations} />
+    </div>
+  );
+}
+
 function BoundaryList({ title, items }: { title: string; items: string[] }) {
   if (!items.length) {
     return null;
@@ -461,7 +500,7 @@ function focusCitation(citationId: string) {
 }
 
 function citationDomId(citationId: string) {
-  return `rag-evidence-${citationId.replace(/[^a-zA-Z0-9_-]/g, "-")}`;
+  return `rag-evidence-${encodeURIComponent(citationId)}`;
 }
 
 function shortCitation(citationId: string) {
@@ -499,7 +538,7 @@ function formatClaimVerificationStatus(
   verification: ApiRagAnswerResponse["claims"][number]["verification"],
 ) {
   if (verification.status === "supported" && verification.method === "exact_quote") {
-    return "原文直接支持";
+    return "原文逐字匹配";
   }
   if (verification.status === "supported" && verification.method === "model_checked") {
     return "模型判断支持（非事实证明）";

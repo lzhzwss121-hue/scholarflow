@@ -180,7 +180,7 @@ async function mockWorkspace(
   }
 }
 
-test("full-text RAG renders directly supported claims and focuses the cited evidence", async ({ page }) => {
+test("full-text RAG puts the answer and limits before the audit and links each quote to its evidence", async ({ page }) => {
   await mockWorkspace(page);
   let requestBody: Record<string, unknown> = {};
   await page.route(`**/projects/${project.id}/rag-answer`, async (route) => {
@@ -233,9 +233,25 @@ test("full-text RAG renders directly supported claims and focuses the cited evid
   await page.getByLabel("原文 RAG 问题").fill("对象幻觉如何被反事实 grounding 缓解？");
   await page.getByRole("button", { name: "检索原文并回答" }).click();
 
-  await expect(page.locator('[aria-label="evidence grounded rag answer"]')).toBeVisible();
+  const panel = page.locator('[aria-label="evidence grounded rag answer"]');
+  await expect(panel).toBeVisible();
+  await expect(
+    panel.locator(
+      ".rag-answer-body, .rag-boundary-grid section, .rag-claim-grid, .rag-evidence-list, .rag-retrieval-explanation, .rag-quality-panel",
+    ),
+  ).toContainText([
+    "POPE 上对象幻觉率降低 12%",
+    "尚未覆盖跨模型复现。",
+    "回答只覆盖本次检索返回的索引片段。",
+    "原文逐字匹配",
+    citation.text,
+    "本次检索是怎样得到结果的",
+    "证据链质量（不是答案正确率）",
+  ]);
   await expect(page.getByText("POPE 上 object hallucination rate 降低 12%")).toBeVisible();
-  await expect(page.getByText("原文直接支持")).toBeVisible();
+  await expect(panel.getByText("原文逐字匹配", { exact: true })).toBeVisible();
+  await expect(panel.getByText("原文直接支持")).toHaveCount(0);
+  await expect(panel.getByText("不代表原文支持该结论，也不证明结论真实。")).toBeVisible();
   await expect(page.getByText("逐字引用")).toBeVisible();
   await expect(page.getByText("本次全部在本机处理")).toBeVisible();
   const retrievalExplanation = page.locator('[aria-label="rag retrieval explanation"]');
@@ -260,16 +276,51 @@ test("full-text RAG renders directly supported claims and focuses the cited evid
   await page.getByText("为什么命中这段证据", { exact: true }).click();
   await expect(page.locator('[aria-label="matched query anchors"]')).toContainText("对象幻觉");
   await expect(page.getByText(citation.match_explanation, { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: /experiments:p.9:chunk-2/ })).toBeVisible();
-
-  await page.getByRole("button", { name: /experiments:p.9:chunk-2/ }).click();
-  await expect(page.locator(".rag-evidence-card")).toBeFocused();
+  const citationButton = panel.getByRole("button", { name: /查看证据 1.*experiments:p\.9:chunk-2/ });
+  const evidence = panel.locator(".rag-evidence-card");
+  await expect(citationButton).toBeVisible();
+  await expect(evidence.getByText("证据 1", { exact: true })).toBeVisible();
+  await expect(citationButton).toHaveAttribute("aria-controls", (await evidence.getAttribute("id"))!);
+  await citationButton.click();
+  await expect(evidence).toBeFocused();
   expect(requestBody.query).toBe("对象幻觉如何被反事实 grounding 缓解？");
   expect(requestBody.evidence_levels).toEqual(["abstract_only", "full_text"]);
   expect(requestBody.refresh_embeddings).toBe(true);
   await expect(page.getByLabel("原文 RAG 问题")).toHaveValue("对象幻觉如何被反事实 grounding 缓解？");
   await expect(page.getByLabel("用户问题")).toHaveValue("这个方向最值得做的一周验证实验是什么？");
   await expect(page.getByRole("button", { name: "检索记忆并回答" })).toBeVisible();
+});
+
+test("a failed RAG request is not shown as a successful refusal", async ({ page }) => {
+  await mockWorkspace(page);
+  await page.route(`**/projects/${project.id}/rag-answer`, (route) => route.fulfill({
+    json: {
+      question: "测试索引异常",
+      status: "failed",
+      answer_kind: "no_answer",
+      answer: "",
+      claims: [],
+      unanswered_parts: ["请求未完成"],
+      limitations: [],
+      retrieval: retrieval([]),
+      citations: [],
+      citation_validation: {
+        available_citation_ids: [], used_citation_ids: [], rejected_citation_ids: [], rejected_claim_count: 0,
+      },
+      generation_provider: "",
+      generation_model: "",
+      external_data_transfer: false,
+      quality_assessment: null,
+      artifact: null,
+      warnings: ["本地索引不可用"],
+    },
+  }));
+  await page.goto("/#paper-memory");
+  await page.getByLabel("原文 RAG 问题").fill("测试索引异常");
+  await page.getByRole("button", { name: "检索原文并回答" }).click();
+  await expect(page.getByRole("heading", { name: "本次问答失败" })).toBeVisible();
+  await expect(page.locator('[aria-label="rag no reliable hit"]')).toHaveCount(0);
+  await expect(page.getByText("安全拒答")).toHaveCount(0);
 });
 
 test("full-text RAG shows a refusal boundary when no chunk is reliable", async ({ page }) => {
@@ -282,7 +333,7 @@ test("full-text RAG shows a refusal boundary when no chunk is reliable", async (
         answer_kind: "no_answer",
         answer: "",
         claims: [],
-        unanswered_parts: ["当前索引没有达到相关性阈值的原文证据，无法回答该问题。"],
+        unanswered_parts: ["当前索引没有达到相关性阈值的原文证据，无法回答该问题。", "无法确定火山喷发年代。"],
         limitations: ["系统未把低相关 chunk 或零命中结果包装成科研结论。"],
         retrieval: retrieval([]),
         citations: [],
@@ -310,7 +361,13 @@ test("full-text RAG shows a refusal boundary when no chunk is reliable", async (
   await expect(page.getByText("拒答通过")).toBeVisible();
   await expect(page.getByText("安全拒答")).toBeVisible();
   await expect(page.getByText("没有可靠证据时未生成答案。")).toBeVisible();
-  await expect(page.locator('[aria-label="rag no reliable hit"]')).toBeVisible();
+  const refusal = page.locator('[aria-label="rag no reliable hit"]');
+  await expect(refusal).toBeVisible();
+  await expect(refusal.locator(".rag-boundary-grid section, .rag-retrieval-explanation")).toContainText([
+    "无法确定火山喷发年代。",
+    "系统未把低相关 chunk 或零命中结果包装成科研结论。",
+    "本次检索是怎样得到结果的",
+  ]);
   await expect(page.locator('[aria-label="rag claim verification results"]')).toHaveCount(0);
   await expect(page.locator('[aria-label="rag citation evidence"]')).toHaveCount(0);
 });
@@ -415,7 +472,7 @@ test("RAG separates contradiction, insufficiency, and lexical-only checks", asyn
   await page.getByRole("button", { name: "检索原文并回答" }).click();
 
   const verification = page.locator('[aria-label="rag claim verification results"]');
-  await expect(verification.getByText("原文直接支持")).toBeVisible();
+  await expect(verification.getByText("原文逐字匹配", { exact: true })).toBeVisible();
   await expect(verification.getByText("存在矛盾")).toBeVisible();
   await expect(verification.getByText("证据不足")).toBeVisible();
   await expect(verification.getByText("仅通过引用格式检查", { exact: true })).toBeVisible();
@@ -466,6 +523,7 @@ test("legacy RAG artifact without verification is conservatively downgraded", as
   const verification = page.locator('[aria-label="rag claim verification results"]');
   await expect(verification.getByText("仅通过引用格式检查", { exact: true })).toBeVisible();
   await expect(verification.getByText("原文直接支持")).toHaveCount(0);
+  await expect(verification.getByText("原文逐字匹配")).toHaveCount(0);
   await expect(
     verification.getByText("旧 Artifact 缺少结构化验证结果；已保守降级为仅通过引用格式检查。"),
   ).toBeVisible();

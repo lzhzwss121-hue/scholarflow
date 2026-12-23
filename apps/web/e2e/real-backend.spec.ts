@@ -28,7 +28,7 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
 
   await page.goto("/#new-project");
   await expect(page.getByRole("heading", { name: "新建科研项目" })).toBeVisible();
-  await expect(page.getByText("online", { exact: true })).toBeVisible();
+  await expect(page.getByText("API 在线", { exact: true })).toBeVisible();
 
   await page.getByPlaceholder("例如：多模态大模型在视觉问答证据真实性研究").fill(
     "真实后端最终验收",
