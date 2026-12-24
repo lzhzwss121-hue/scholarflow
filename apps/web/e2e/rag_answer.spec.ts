@@ -106,7 +106,17 @@ function qualityAssessment(safeRefusal = false) {
     evaluation_id: safeRefusal ? "rag_eval_refusal" : "rag_eval_grounded",
     quality_status: safeRefusal ? "safe_refusal" : "strong_evidence",
     score: safeRefusal ? null : 96,
+    dimensions: {
+      traceability: safeRefusal ? null : 1,
+      relevance: safeRefusal ? null : 1,
+      faithfulness: safeRefusal ? null : 1,
+      coverage: safeRefusal ? null : 1,
+      correctness: "unknown",
+      missing_aspects: [],
+      conflict: false,
+    },
     metrics: {
+      mean_anchor_coverage: 0.97,
       claim_traceability: 1,
       citation_integrity: 1,
       full_text_coverage: safeRefusal ? 0 : 1,
@@ -169,7 +179,7 @@ async function mockWorkspace(
         markdown_bytes: item.content_markdown.length,
         json_bytes: item.content_json.length,
         markdown_preview: item.content_markdown.slice(0, 120),
-        json_schema_version: "rag_answer.v2",
+        json_schema_version: JSON.parse(item.content_json).schema_version,
       })),
     });
   });
@@ -194,8 +204,9 @@ test("full-text RAG puts the answer and limits before the audit and links each q
         claims: [
           {
             id: "rag-claim-1",
-            statement: "POPE 上 object hallucination rate 降低 12%，同时保持回答准确率。",
+            statement: citation.text,
             citation_ids: [citation.citation_id],
+            quote_spans: [{ citation_id: citation.citation_id, start: 0, end: [...citation.text].length }],
             confidence: "high",
             evidence_level: "full_text",
             verification: {
@@ -248,7 +259,7 @@ test("full-text RAG puts the answer and limits before the audit and links each q
     "本次检索是怎样得到结果的",
     "证据链质量（不是答案正确率）",
   ]);
-  await expect(page.getByText("POPE 上 object hallucination rate 降低 12%")).toBeVisible();
+  await expect(panel.locator(".rag-claim-grid")).toContainText(citation.text);
   await expect(panel.getByText("原文逐字匹配", { exact: true })).toBeVisible();
   await expect(panel.getByText("原文直接支持")).toHaveCount(0);
   await expect(panel.getByText("不代表原文支持该结论，也不证明结论真实。")).toBeVisible();
@@ -267,11 +278,15 @@ test("full-text RAG puts the answer and limits before the audit and links each q
   await expect(page.getByText(/证据链分 · 证据链较强/)).toBeVisible();
   await expect(page.getByText("证据链较强")).toBeVisible();
   await expect(page.getByText("全文覆盖").locator("..").getByText("100%")).toBeVisible();
+  const dimensions = page.getByLabel("rag answer dimensions");
+  await expect(dimensions.locator("div")).toHaveText([
+    "主张可追溯100%", "回答相关性100%", "主张忠实性100%", "问题覆盖100%", "事实正确性未知",
+  ]);
   await expect(page.getByText("自动检查不能验证论文结论、因果关系或实验可复现性。")).toBeVisible();
   await expect(page.getByText("该分数不代表结论真实。")).toBeVisible();
   await expect(page.getByText("PDF 全文").first()).toBeVisible();
   await expect(page.getByText("p.9", { exact: true })).toBeVisible();
-  await expect(page.getByText(citation.text)).toBeVisible();
+  await expect(panel.locator(".rag-evidence-card mark")).toHaveText(citation.text);
   await expect(page.getByText("强命中", { exact: true })).toBeVisible();
   await page.getByText("为什么命中这段证据", { exact: true }).click();
   await expect(page.locator('[aria-label="matched query anchors"]')).toContainText("对象幻觉");
@@ -512,7 +527,7 @@ test("legacy RAG artifact without verification is conservatively downgraded", as
       generation_provider: "local",
       generation_model: "extractive-evidence-v1",
       external_data_transfer: false,
-      quality_assessment: qualityAssessment(),
+      quality_assessment: { ...qualityAssessment(), dimensions: undefined },
       warnings: [],
     }),
   };
@@ -527,4 +542,144 @@ test("legacy RAG artifact without verification is conservatively downgraded", as
   await expect(
     verification.getByText("旧 Artifact 缺少结构化验证结果；已保守降级为仅通过引用格式检查。"),
   ).toBeVisible();
+  const assessment = page.getByLabel("rag automated evidence quality");
+  await expect(assessment).toContainText("旧版评分");
+  await expect(assessment).not.toContainText("证据链较强");
+  await expect(assessment).not.toContainText("所有最终主张都能定位");
+  await expect(assessment).toContainText("事实正确性未知");
+});
+
+test("restored RAG quotes highlight only the recorded Unicode range", async ({ page }) => {
+  const prefix = "🔎 Evaluation. ";
+  const statement = "Set5 PSNR is 32.4 dB.";
+  const hit = { ...citation, text: prefix + statement + " Other tests used one GPU." };
+  const payload = {
+    schema_version: "rag_answer.v3",
+    question: "Set5 的 PSNR 是多少？",
+    status: "partial",
+    answer_kind: "extractive_evidence",
+    answer: statement,
+    claims: [{
+      id: "psnr",
+      statement,
+      confidence: "high",
+      evidence_level: "full_text",
+      citation_ids: [hit.citation_id],
+      quote_spans: [{ citation_id: hit.citation_id, start: [...prefix].length, end: [...(prefix + statement)].length }],
+      verification: { method: "exact_quote", status: "supported", citation_ids: [hit.citation_id], reasons: [] },
+    }],
+    citations: [hit],
+    retrieval: retrieval([hit]),
+    citation_validation: {
+      available_citation_ids: [hit.citation_id], used_citation_ids: [hit.citation_id], rejected_citation_ids: [], rejected_claim_count: 0,
+    },
+    unanswered_parts: [],
+    limitations: [],
+    warnings: [],
+    quality_assessment: qualityAssessment(),
+  };
+  await mockWorkspace(page, [{ ...artifact, content_json: JSON.stringify(payload) }]);
+  await page.goto("/#paper-memory");
+  const evidence = page.locator(".rag-evidence-card > p");
+  await expect(evidence).toHaveText(hit.text);
+  await expect(evidence.locator("mark")).toHaveText(statement);
+  await expect(page.getByLabel("rag answer dimensions")).toContainText("问题覆盖100%");
+  await expect(page.getByLabel("rag answer status")).toContainText("部分回答");
+  await expect(page.getByLabel("rag automated evidence quality")).toContainText("证据链较强");
+});
+
+test("invalid restored quote cannot keep the recorded strong label", async ({ page }) => {
+  const payload = {
+    schema_version: "rag_answer.v3",
+    question: "Does the method work?",
+    status: "complete", answer_kind: "extractive_evidence", answer: citation.text,
+    claims: [{
+      id: "stale", statement: citation.text,
+      citation_ids: [citation.citation_id],
+      quote_spans: [{ citation_id: citation.citation_id, start: 0, end: [...citation.text].length + 1 }],
+      verification: { method: "exact_quote", status: "supported", citation_ids: [citation.citation_id], reasons: [] },
+    }],
+    citations: [citation], retrieval: retrieval(), quality_assessment: qualityAssessment(),
+  };
+  await mockWorkspace(page, [{ ...artifact, content_json: JSON.stringify(payload) }]);
+  await page.goto("/#paper-memory");
+  await expect(page.getByLabel("rag claim verification results")).toContainText("无法恢复为原文支持");
+  await expect(page.locator(".rag-answer-body")).toHaveCount(0);
+  await expect(page.getByLabel("rag answer status")).toContainText("证据不足");
+  await expect(page.getByLabel("rag automated evidence quality")).not.toContainText("证据链较强");
+  await expect(page.getByLabel("rag answer dimensions")).toContainText("主张忠实性未评估");
+  await expect(page.locator(".rag-evidence-card mark")).toHaveCount(0);
+});
+
+test("partial RAG without supported claims reports conflicting evidence, not an empty answer or safe refusal", async ({ page }) => {
+  const quality = qualityAssessment();
+  await mockWorkspace(page);
+  await page.route(`**/projects/${project.id}/rag-answer`, route => route.fulfill({
+    json: {
+      question: "Set5 的 PSNR 是多少？", status: "partial", answer_kind: "no_answer", answer: "",
+      claims: [], citations: [citation], retrieval: retrieval(),
+      citation_validation: {
+        available_citation_ids: [citation.citation_id], used_citation_ids: [], rejected_citation_ids: [], rejected_claim_count: 1,
+      },
+      unanswered_parts: ["当前无法确认 PSNR 数值。"], limitations: [], warnings: [],
+      generation_provider: "local", generation_model: "", external_data_transfer: false,
+      quality_assessment: {
+        ...quality, quality_status: "strong_evidence", score: 100,
+        dimensions: { ...quality.dimensions, conflict: true, missing_aspects: ["Set5 PSNR"], coverage: 0, traceability: null, relevance: null, faithfulness: null },
+      },
+      artifact,
+    },
+  }));
+  await page.goto("/#paper-memory");
+  await page.getByLabel("原文 RAG 问题").fill("Set5 的 PSNR 是多少？");
+  await page.getByRole("button", { name: "检索原文并回答" }).click();
+  await expect(page.getByLabel("rag answer status")).toContainText("证据冲突");
+  await expect(page.getByLabel("rag no reliable hit")).toHaveCount(0);
+  await expect(page.locator(".rag-answer-body")).toHaveCount(0);
+  await expect(page.locator(".rag-boundary-grid")).toContainText("当前无法确认 PSNR 数值。");
+  await expect(page.getByLabel("rag automated evidence quality")).toContainText("Set5 PSNR");
+  await expect(page.getByLabel("rag automated evidence quality")).not.toContainText("证据链较强");
+  await expect(page.getByLabel("rag automated evidence quality")).not.toContainText("100.0/100");
+  await expect(page.getByLabel("rag answer dimensions")).toContainText("主张忠实性未评估");
+  await expect(page.getByLabel("rag answer dimensions")).toContainText("问题覆盖0%");
+});
+
+test("memory keeps raw topic hits distinct from evidence for the requested baseline after reload", async ({ page }) => {
+  const topic = {
+    ...citation, source: "metadata.abstract", evidence_level: "abstract_only", section: "abstract",
+    text: "This paper studies object hallucination.", page_start: null, page_end: null,
+  };
+  const payload = {
+    schema_version: "research_memory_answer.v4",
+    question: "object hallucination baseline",
+    top_k: 3, hits: [], total_memories: 0, direction_memory: null, reliability_status: "reliable",
+    answer: "仅匹配到相关主题。", answer_summary: "仅匹配到相关主题。", warnings: [], claims: [],
+    unanswered_parts: ["仍缺少 baseline 的原文证据。"], source_chunks: [topic],
+    query_coverage: {
+      memory_hit_count: 0, raw_chunk_count: 1, answer_status: "partial",
+      coverage: 0.67, status: "partial", requested_facets: ["baseline"], missing_facets: ["baseline"],
+      matched_terms: ["object hallucination"], missing_terms: ["baseline"], facet_status: "uncovered",
+    },
+  };
+  const saved = { ...artifact, title: "research_memory_answer_partial.md", content_json: JSON.stringify(payload) };
+  await mockWorkspace(page, [saved]);
+  await page.route(`**/projects/${project.id}/research-memory/query`, route => route.fulfill({ json: { ...payload, artifact: saved } }));
+  await page.goto("/#paper-memory");
+  await page.getByLabel("用户问题").fill(payload.question);
+  await page.getByRole("button", { name: "检索记忆并回答" }).click();
+  for (const refresh of [false, true]) {
+    if (refresh) await page.reload();
+    const panel = page.getByLabel("memory answer", { exact: true });
+    await expect(panel).toContainText("部分覆盖");
+    await expect(panel).toContainText("记忆命中 0 篇");
+    await expect(panel).toContainText("原文命中 1 段");
+    await expect(panel).toContainText("待补证：对照基线");
+    await expect(panel.getByLabel("memory unanswered parts")).toContainText("仍缺少 baseline");
+    await panel.getByText("查看原文命中片段（1）").click();
+    await expect(panel.getByText(topic.text, { exact: true })).toBeVisible();
+    await expect(panel.getByText(topic.citation_id, { exact: true })).toBeVisible();
+    await expect(page.locator(".workflow-step", { hasText: "Paper Memory" })).toHaveAttribute("data-status", "partial");
+    await expect(page.getByLabel("memory synthesized claims")).toHaveCount(0);
+    await expect(page.getByLabel("memory reliability boundary")).toHaveCount(0);
+  }
 });

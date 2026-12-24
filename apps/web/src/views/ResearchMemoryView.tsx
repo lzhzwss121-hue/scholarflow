@@ -63,6 +63,7 @@ import {
   type ViewId,
 } from "../mockData";
 import { RagAnswerPanel } from "../components/RagAnswerPanel";
+import { memoryEvidence } from "../lib/memoryEvidence";
 import { isRetrievalWarning } from "../apiClient";
 import {
   normalizeEvidencePack,
@@ -140,17 +141,29 @@ export function ResearchMemoryView({
   const canQueryMemory = apiStatus === "online" && !isQuerying && question.trim().length > 0;
   const canQueryRag = apiStatus === "online" && !isRagQuerying && ragQuestion.trim().length > 0;
   const memoryHits = result?.hits ?? [];
-  const memoryEvidenceBoundary = buildMemoryEvidenceBoundary(memoryHits);
-  const memoryUnavailable = result?.reliability_status === "no_reliable_hit" || result?.reliability_status === "no_memory";
+  const memoryEvidenceBoundary = buildMemoryEvidenceBoundary(memoryHits, result?.source_chunks ?? []);
+  const evidence = result ? memoryEvidence(result) : null;
+  const memoryUnavailable = evidence?.status === "blocked";
   const memoryUnavailableTitle =
     result?.reliability_status === "no_memory" ? "当前项目还没有可检索的论文记忆" : "当前记忆没有可靠证据回答此问题";
   const queryCoverage = result?.query_coverage;
-  const queryCoverageValue = Number(queryCoverage?.coverage ?? 0);
+  const queryCoverageValue = queryCoverage?.coverage;
   const matchedQueryTerms = queryCoverage?.matched_terms ?? [];
   const missingQueryTerms = queryCoverage?.missing_terms ?? [];
   const requestedFacets = queryCoverage?.requested_facets ?? [];
   const coveredFacets = queryCoverage?.covered_facets ?? [];
   const missingFacets = queryCoverage?.missing_facets ?? [];
+  const unanswered = result?.unanswered_parts?.length
+    ? result.unanswered_parts
+    : missingFacets.map((facet) => `未找到有关「${formatResearchFacet(facet)}」的证据。`);
+  const unansweredPanel = unanswered.length > 0 && (
+    <div className="memory-unanswered" aria-label="memory unanswered parts">
+      <strong>当前证据仍不能回答</strong>
+      <ul>
+        {unanswered.map((item) => <li key={item}>{item}</li>)}
+      </ul>
+    </div>
+  );
 
   return (
     <div className="memory-stack">
@@ -198,7 +211,7 @@ export function ResearchMemoryView({
               <BrainCircuit size={18} />
               <div>
                 <strong>结构化 Paper Memory</strong>
-                <span>检索 Paper Card 与 ResearchSight，不等同于原文证据</span>
+                <span>检索记忆和原文片段，分开记录主题命中和问题覆盖</span>
               </div>
             </header>
             <label>
@@ -226,7 +239,7 @@ export function ResearchMemoryView({
         <div className="memory-chip-row">
           <span>当前方向：{direction || "未指定"}</span>
           <span>原文 RAG：chunk + citation</span>
-          <span>Paper Memory：Paper Card + ResearchSight</span>
+          <span>Paper Memory：结构化记忆 + 原文片段</span>
           <span>无可靠证据则拒答</span>
         </div>
       </section>
@@ -243,6 +256,7 @@ export function ResearchMemoryView({
               {result.reliability_reason || "当前候选没有达到可靠命中门槛。"}
               系统没有将零分或弱相关论文包装成答案。
             </p>
+            {unansweredPanel}
             <ul>
               <li>重新检索包含任务对象和失败模式的更具体方向词。</li>
               <li>为关键论文上传 PDF，补齐 claim、dataset、metric、baseline 与原文片段。</li>
@@ -266,7 +280,7 @@ export function ResearchMemoryView({
         </section>
       ) : null}
 
-      {result && !memoryUnavailable ? (
+      {result && evidence && !memoryUnavailable ? (
         <>
           <section className="memory-answer-panel" aria-label="memory answer">
             <div className="memory-answer-header">
@@ -279,22 +293,25 @@ export function ResearchMemoryView({
               </div>
               <div className="memory-stat-grid">
                 <span title="当前方向下已保存的论文记忆数。">已保存记忆 {result.total_memories}</span>
-                <span title="实际达到可靠命中门槛的论文数。">可靠命中 {memoryHits.length}</span>
+                <span>{evidence.label}</span>
+                <span>{evidence.memoryLabel}</span>
+                <span>{evidence.chunkLabel}</span>
                 <span title="本次请求的最大返回数。">请求 top {result.top_k}</span>
                 <span title="可靠命中的原文证据对用户问题锚点的联合覆盖率。">
-                  问题覆盖 {Math.round(queryCoverageValue * 100)}%
+                  检索锚点覆盖 {typeof queryCoverageValue === "number" ? `${Math.round(queryCoverageValue * 100)}%` : "未记录"}
                 </span>
               </div>
             </div>
             <p className="memory-answer-summary">{result.answer_summary || result.answer}</p>
+            {unansweredPanel}
             {queryCoverage ? (
               <div className="memory-query-coverage" aria-label="memory query coverage">
-                <strong>本次回答覆盖范围</strong>
+                <strong>检索词命中不等同于问题各维度都有证据</strong>
                 {queryCoverage.scientific_query ? (
                   <p>实际科研检索式：{queryCoverage.scientific_query}</p>
                 ) : null}
                 <p>已覆盖：{matchedQueryTerms.join(" / ") || "无"}</p>
-                <p>未覆盖：{missingQueryTerms.join(" / ") || "无，当前问题锚点已全部覆盖"}</p>
+                <p>未覆盖：{missingQueryTerms.join(" / ") || (queryCoverage.status === "covered" ? "无" : "未记录")}</p>
                 {requestedFacets.length ? (
                   <>
                     <p>指定维度：{requestedFacets.map(formatResearchFacet).join(" / ")}</p>
@@ -312,7 +329,8 @@ export function ResearchMemoryView({
                       {claim.facet ? (
                         <span className="memory-facet">{formatResearchFacet(claim.facet)}</span>
                       ) : null}
-                      <strong>{claim.support_status === "corroborated" ? "多篇支持" : "单篇证据"}</strong>
+                      <strong>{claim.support_status === "conflicted" ? "证据冲突" :
+                        claim.support_status === "corroborated" ? "多篇支持" : "单篇证据"}</strong>
                       <span className={`confidence ${claim.confidence}`}>{claim.confidence}</span>
                     </div>
                     <p>{claim.statement}</p>
@@ -324,6 +342,7 @@ export function ResearchMemoryView({
                             reference.source,
                             reference.section,
                             reference.page ? `p.${reference.page}` : "",
+                            reference.snippet_id,
                           ]
                             .filter(Boolean)
                             .join(" · "),
@@ -334,15 +353,17 @@ export function ResearchMemoryView({
                 ))}
               </div>
             ) : null}
-            {result.unanswered_parts?.length ? (
-              <div className="memory-unanswered" aria-label="memory unanswered parts">
-                <strong>当前证据仍不能回答</strong>
-                <ul>
-                  {result.unanswered_parts.map((item) => (
-                    <li key={item}>{item}</li>
-                  ))}
-                </ul>
-              </div>
+            {result.source_chunks?.length ? (
+              <details className="memory-query-coverage">
+                <summary>查看原文命中片段（{result.source_chunks.length}）</summary>
+                {result.source_chunks.map((chunk) => (
+                  <article key={chunk.citation_id}>
+                    <strong>{chunk.paper_title} · {formatEvidenceLevel(chunk.evidence_level)}</strong>
+                    <p>{chunk.text}</p>
+                    <small>{chunk.citation_id}</small>
+                  </article>
+                ))}
+              </details>
             ) : null}
             {memoryEvidenceBoundary ? (
               <div className="partial-review-banner">
@@ -449,8 +470,7 @@ export function ResearchMemoryView({
           <div>
             <h2>先检索论文，再选择问答方式</h2>
             <p>
-              原文 RAG 可以直接查询已索引的摘要或 PDF chunk；结构化记忆需要先执行方向精读，
-              再从 Paper Card、ResearchSight 和 direction memory 中召回。
+              两种方式均可检索已索引的摘要和 PDF 原文。执行方向精读后，结构化记忆还会检索论文卡片和方向记录。
             </p>
           </div>
         </section>

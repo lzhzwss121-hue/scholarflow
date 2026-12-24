@@ -402,12 +402,16 @@ def agent_workflow_steps(
             or memory_output.get("memory_hit_count")
             or 0
         )
+        raw_count = int(memory_output.get("raw_chunk_count") or 0)
+        answer_status = memory_output.get("answer_status")
+        if answer_status not in {"complete", "partial", "blocked"}:
+            answer_status = memory_step_status(hit_count + raw_count, warnings)
         steps.append(
             workflow_step_state(
                 step_id="paper-memory",
-                status=memory_step_status(hit_count, warnings),
+                status=answer_status,
                 label="Paper Memory",
-                summary=f"命中 {hit_count} 篇论文记忆。",
+                summary=f"命中 {hit_count} 篇论文记忆、{raw_count} 个原文片段。",
                 warnings=warnings,
                 updated_at=updated_at,
                 artifacts=[artifact] if artifact else [],

@@ -113,6 +113,7 @@ FIELD_INTENTS: dict[str, dict[str, list[str]]] = {
 MEMORY_FACET_TERMS: dict[str, tuple[str, ...]] = {
     "dataset": (
         "dataset",
+        "datasets",
         "benchmark",
         "pope",
         "chair",
@@ -124,6 +125,7 @@ MEMORY_FACET_TERMS: dict[str, tuple[str, ...]] = {
     ),
     "metric": (
         "metric",
+        "metrics",
         "accuracy",
         "rate",
         "score",
@@ -152,11 +154,18 @@ MEMORY_FACET_TERMS: dict[str, tuple[str, ...]] = {
     ),
     "baseline": (
         "baseline",
+        "baselines",
         "comparison",
         "versus",
+        "compare with",
+        "compare against",
         "compared with",
+        "compared to",
+        "compared against",
+        "control group",
         "基线",
         "对照",
+        "对比方法",
         "相比",
     ),
     "method": (
@@ -229,6 +238,18 @@ class ResearchMemoryAnswer:
     unanswered_parts: list[str] = field(default_factory=list)
     query_coverage: dict[str, Any] = field(default_factory=dict)
     source_chunks: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def answer_status(self) -> str:
+        return self.query_coverage.get("answer_status", "partial")
+
+    @property
+    def retrieval_summary(self) -> str:
+        return f"命中 {len(self.hits)} 篇论文记忆、{len(self.source_chunks)} 个原文片段"
+
+    @property
+    def workflow_summary(self) -> str:
+        return f"{self.retrieval_summary}；{self.answer_summary}"
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -571,7 +592,17 @@ def query_research_memory(
         if connection is not None
         else {}
     )
-    source_chunks = list(raw_retrieval.get("hits") or [])
+    anchors = memory_query_anchor_terms(question)
+    # A title can help retrieve a paper, but cannot by itself qualify a quote.
+    source_chunks = []
+    source_terms: set[str] = set()
+    for chunk in raw_retrieval.get("hits") or []:
+        if not anchors or not (chunk.get("citation_id") and chunk.get("paper_id") and chunk.get("text")):
+            continue
+        matched = matched_retrieval_anchors(anchors, chunk["text"])
+        if len(matched) / len(anchors) >= minimum_memory_query_coverage(len(anchors)):
+            source_chunks.append(chunk)
+            source_terms.update(matched)
     requested_direction = normalize_space(direction)
     records = fetch_memory_records(connection, project_id, requested_direction)
     resolved_direction = requested_direction
@@ -591,115 +622,85 @@ def query_research_memory(
             f"请求方向 `{requested_direction}` 没有精确匹配；项目仅有一个记忆方向，"
             f"已安全回退到 `{resolved_direction}`。"
         )
-    reliability_status = "reliable"
-    reliability_reason = "命中至少一篇具有问题词项证据的 paper memory。"
-    if not records:
-        warnings.append("当前项目还没有 paper memory。请先执行方向精读，或生成 paper cards。")
-        reliability_status = "no_memory"
-        reliability_reason = "当前项目没有可检索的 paper memory。"
     reliable_hits = [hit for hit in ranked_hits if is_reliable_memory_hit(hit, question)]
-    query_coverage = build_memory_query_coverage(question, reliable_hits)
-    missing_terms = list(query_coverage["missing_terms"])
-    if records and not reliable_hits:
+    query_coverage = build_memory_query_coverage(question, reliable_hits, source_terms)
+    query_coverage["raw_chunk_count"] = len(source_chunks)
+    if source_chunks:
+        query_coverage["retrieval_backend"] = str(raw_retrieval.get("lexical_backend") or "sqlite_fts5_bm25")
+    missing_terms = query_coverage["missing_terms"]
+    requested_facets = query_coverage["requested_facets"]
+
+    # Retrieval reliability and question completeness are separate decisions.
+    if reliable_hits or source_chunks:
+        reliability_status = "reliable"
+        reliability_reason = (
+            f"{len(reliable_hits)} 篇论文记忆、{len(source_chunks)} 个原文片段达到相关性门槛；"
+            f"问题锚点覆盖 {float(query_coverage['coverage']):.0%}。"
+        )
+        if not source_chunks:
+            warnings.append(
+                "原始 chunk 索引未命中；仅保留 Paper Memory 内嵌的原始 source snippet，"
+                "生成的 memory summary 未被当作直接证据。"
+            )
+    elif not records:
+        reliability_status = "no_memory"
+        reliability_reason = "当前项目没有可检索的 paper memory，也没有可靠原文命中。"
+        warnings.append("当前项目还没有 paper memory。请先执行方向精读，或生成 paper cards。")
+    else:
         reliability_status = "no_reliable_hit"
         reliability_reason = (
-            "检索候选没有达到可靠命中门槛：必须由标题、metadata.abstract 或 pdf.full_text "
+            "检索候选没有达到可靠命中门槛：必须由 metadata.abstract 或 pdf.full_text "
             "直接覆盖足够比例的问题锚点，"
             f"且总分不低于 {MIN_RELIABLE_MEMORY_SCORE:.2f}。"
         )
-        warnings.append(
-            "当前记忆没有可靠证据回答此问题；未把零分或弱相关论文包装成最相关命中。"
-        )
+        warnings.append("当前记忆没有可靠证据回答此问题；未把零分或弱相关论文包装成最相关命中。")
         warnings.append("建议先重新检索该方向，或上传/解析相关 PDF 后再生成 Paper Card 与 Memory。")
         if missing_terms:
             warnings.append(f"当前原文证据未覆盖主题词：{', '.join(missing_terms[:5])}。")
             warnings.append(f"可尝试改写为：{' '.join(missing_terms[:3])} + 具体任务/数据集/指标，或重新运行 Literature Search。")
-    elif reliable_hits:
-        reliability_reason = (
-            f"{len(reliable_hits)} 篇 paper memory 达到相关性门槛；"
-            f"问题锚点覆盖 {float(query_coverage['coverage']):.0%}。"
-        )
-        if missing_terms:
-            warnings.append(
-                f"回答只覆盖问题的一部分；仍未由可靠命中直接覆盖：{', '.join(missing_terms[:5])}。"
-            )
 
-    answer_summary, claims, unanswered_parts = build_memory_synthesis(
-        question,
-        reliable_hits,
-        reliability_status,
-        missing_terms,
+    answer_summary, claims, boundaries = build_memory_synthesis(
+        question, reliable_hits, source_chunks, requested_facets, reliability_status, missing_terms,
     )
-    requested_facets = list(query_coverage.get("requested_facets") or [])
-    covered_facets = list(
-        dict.fromkeys(claim.facet for claim in claims if claim.facet)
-    )
-    missing_facets = [
-        facet for facet in requested_facets if facet not in covered_facets
-    ]
+    # Keep the historical memory-only caveats; indexed sources have separate scope warnings.
+    unanswered_parts: list[str] = []
+    if claims and source_chunks:
+        warnings.extend(boundaries)
+    else:
+        unanswered_parts.extend(boundaries)
+    claim_facets = {claim.facet for claim in claims}
+    covered_facets = [facet for facet in requested_facets if facet in claim_facets]
+    missing_facets = [facet for facet in requested_facets if facet not in claim_facets]
     query_coverage["covered_facets"] = covered_facets
     query_coverage["missing_facets"] = missing_facets
     query_coverage["facet_status"] = (
-        "covered"
-        if requested_facets and not missing_facets
-        else "partial"
-        if covered_facets
-        else "uncovered"
-        if requested_facets
-        else "not_requested"
+        "not_requested" if not requested_facets else
+        "covered" if not missing_facets else
+        "partial" if covered_facets else "uncovered"
     )
     if missing_facets:
-        warnings.append(
-            f"请求维度尚未全部覆盖：{', '.join(missing_facets)}。"
+        warnings.append(f"请求维度尚未全部覆盖：{', '.join(missing_facets)}。")
+        unanswered_parts.extend(f"请求维度 `{facet}` 没有可定位原文证据。" for facet in missing_facets)
+    # A facet can be answered with different wording (e.g. a named comparison).
+    # Keep literal anchor misses visible without making them a second facet decision.
+    missing_topics = [term for term in missing_terms if term not in requested_facets]
+    if missing_topics:
+        unanswered_parts.append(f"原文证据尚未覆盖：{', '.join(missing_topics[:5])}。")
+        if reliability_status == "reliable":
+            warnings.append(f"回答只覆盖问题的一部分；仍未由可靠命中直接覆盖：{', '.join(missing_topics[:5])}。")
+    if reliability_status != "reliable":
+        query_coverage["answer_status"] = "blocked"
+        answer_text = build_memory_answer(question, reliable_hits, snapshot, reliability_status, missing_terms)
+    else:
+        if not claims:
+            reliability_reason = "候选论文可靠命中研究主题，但没有覆盖用户明确要求的回答维度。"
+        conflicted = any(claim.support_status == "conflicted" for claim in claims)
+        if conflicted:
+            warnings.append("原文包含反向证据，不能作为一致结论。")
+        query_coverage["answer_status"] = (
+            "partial" if unanswered_parts or not claims or conflicted else "complete"
         )
-    if requested_facets and not covered_facets and reliable_hits:
-        reliability_reason = "候选论文可靠命中研究主题，但没有覆盖用户明确要求的回答维度。"
-        answer_summary = "当前命中只覆盖研究主题，没有找到用户指定维度的可定位原文证据。"
-        unanswered_parts = list(
-            dict.fromkeys(
-                [
-                    *unanswered_parts,
-                    *[f"请求维度 `{facet}` 没有可定位原文证据。" for facet in requested_facets],
-                ],
-            ),
-        )
-        warnings.append("未把只命中主题、但没有 facet 证据的论文包装成维度结论。")
-    if source_chunks:
-        claims = build_source_chunk_claims(source_chunks)
-        answer_summary = (
-            f"从 {len({chunk.get('paper_id') for chunk in source_chunks})} 篇论文的"
-            f" {len(source_chunks)} 个原始 chunk 中找到可定位证据；"
-            "Paper Memory summary 仅用于辅助组织，不作为直接 citation。"
-        )
-        unanswered_parts = []
-        reliability_status = "reliable"
-        reliability_reason = (
-            "回答由项目隔离的原始论文 chunk 支撑，并已通过 FTS5/BM25、"
-            "相关性门槛和 evidence gate。"
-        )
-        query_coverage["retrieval_backend"] = str(
-            raw_retrieval.get("lexical_backend") or "sqlite_fts5_bm25"
-        )
-        query_coverage["raw_chunk_count"] = len(source_chunks)
-        covered_facets = list(dict.fromkeys(claim.facet for claim in claims if claim.facet))
-        query_coverage["covered_facets"] = covered_facets
-        answer_text = render_memory_synthesis_text(
-            answer_summary,
-            claims,
-            unanswered_parts,
-        )
-    elif reliable_hits:
-        warnings.append(
-            "原始 chunk 索引未命中；仅保留 Paper Memory 内嵌的原始 source snippet，"
-            "生成的 memory summary 未被当作直接证据。"
-        )
-    answer_text = (
-        answer_text
-        if source_chunks
-        else render_memory_synthesis_text(answer_summary, claims, unanswered_parts)
-        if reliable_hits
-        else build_memory_answer(question, reliable_hits, snapshot, reliability_status, missing_terms)
-    )
+        answer_text = render_memory_synthesis_text(answer_summary, claims, unanswered_parts)
     return ResearchMemoryAnswer(
         question=question,
         top_k=top_k,
@@ -720,59 +721,45 @@ def query_research_memory(
 
 def build_source_chunk_claims(
     source_chunks: list[dict[str, Any]],
+    requested_facets: list[str],
 ) -> list[MemoryClaim]:
     claims: list[MemoryClaim] = []
-    for index, chunk in enumerate(source_chunks, start=1):
+    for chunk in source_chunks:
         text = normalize_space(chunk.get("text", ""))
-        if not text:
-            continue
-        page_start = chunk.get("page_start")
-        page_end = chunk.get("page_end")
-        page = (
-            str(page_start)
-            if page_start is not None and page_start == page_end
-            else f"{page_start}-{page_end}"
-            if page_start is not None and page_end is not None
-            else ""
-        )
-        stance = normalize_space(chunk.get("stance", "context"))
-        facet = "counterevidence" if stance == "counterevidence" else "source_evidence"
         paper_id = normalize_space(chunk.get("paper_id", ""))
-        claims.append(
-            MemoryClaim(
-                id=f"source-chunk-claim-{index}",
+        citation_id = normalize_space(chunk.get("citation_id", ""))
+        if not text or not paper_id or not citation_id:
+            continue
+        counter = chunk.get("stance") == "counterevidence"
+        if requested_facets:
+            facets = [facet for facet in requested_facets if matched_memory_facet_terms(text, facet)]
+        else:
+            facets = ["counterevidence" if counter else "source_evidence"]
+        page_start, page_end = chunk.get("page_start"), chunk.get("page_end")
+        page = str(page_start) if page_start is not None else ""
+        if page and page_end is not None and page_end != page_start:
+            page += f"-{page_end}"
+        confidence = "high" if chunk.get("evidence_level") == "full_text" and chunk.get("evidence_verified") else "medium"
+        reference = {
+            "paper_id": paper_id,
+            "paper_title": normalize_space(chunk.get("paper_title", "Untitled")),
+            "snippet_id": citation_id,
+            "source": normalize_space(chunk.get("source", "")),
+            "section": normalize_space(chunk.get("section", "")),
+            "page": page,
+            "text": text,
+            "confidence": confidence,
+        }
+        for facet in facets:
+            claims.append(MemoryClaim(
+                id=f"source-chunk-claim-{len(claims) + 1}",
                 facet=facet,
-                statement=(
-                    f"{normalize_space(chunk.get('paper_title', 'Untitled'))}："
-                    f"{text[:500]}"
-                ),
-                support_status="single_source",
-                confidence=(
-                    "high"
-                    if chunk.get("evidence_level") == "full_text"
-                    and bool(chunk.get("evidence_verified"))
-                    else "medium"
-                ),
-                paper_ids=[paper_id] if paper_id else [],
-                evidence_refs=[
-                    {
-                        "paper_id": paper_id,
-                        "paper_title": normalize_space(chunk.get("paper_title", "Untitled")),
-                        "snippet_id": normalize_space(chunk.get("citation_id", "")),
-                        "source": normalize_space(chunk.get("source", "")),
-                        "section": normalize_space(chunk.get("section", "")),
-                        "page": page,
-                        "text": text,
-                        "confidence": (
-                            "high"
-                            if chunk.get("evidence_level") == "full_text"
-                            and bool(chunk.get("evidence_verified"))
-                            else "medium"
-                        ),
-                    }
-                ],
-            )
-        )
+                statement=f"{reference['paper_title']}：{text}",
+                support_status="conflicted" if counter else "single_source",
+                confidence=confidence,
+                paper_ids=[paper_id],
+                evidence_refs=[reference],
+            ))
     return claims
 
 
@@ -927,15 +914,13 @@ def memory_query_anchor_terms(question: str) -> list[str]:
 def build_memory_query_coverage(
     question: str,
     hits: list[PaperMemoryHit],
+    source_terms: set[str] | None = None,
 ) -> dict[str, Any]:
     query_intent = split_query_intent(question)
     anchors = memory_query_anchor_terms(question)
-    matched: list[str] = []
-    for hit in hits:
-        for term in hit.matched_query_terms:
-            if term not in matched:
-                matched.append(term)
-    matched_keys = {term.casefold() for term in matched}
+    matched_keys = {term.casefold() for hit in hits for term in hit.matched_query_terms}
+    matched_keys.update(term.casefold() for term in source_terms or ())
+    matched = [term for term in anchors if term.casefold() in matched_keys]
     missing = [term for term in anchors if term.casefold() not in matched_keys]
     coverage = len(matched) / len(anchors) if anchors else 0.0
     return {
@@ -945,6 +930,7 @@ def build_memory_query_coverage(
         "scientific_query": query_intent["scientific_query"],
         "answer_constraints": query_intent["answer_constraints"],
         "requested_facets": query_intent["requested_facets"],
+        "memory_hit_count": len(hits),
         "coverage": round(coverage, 4),
         "minimum_coverage": minimum_memory_query_coverage(len(anchors)),
         "status": (
@@ -1043,6 +1029,34 @@ def build_memory_snippets(record: dict[str, Any], terms: set[str]) -> list[str]:
     return snippets
 
 
+def matched_memory_facet_terms(text: str, facet: str) -> set[str]:
+    """Recognize facet evidence in source sentences, not in titles or generated notes."""
+    matches: set[str] = set()
+    for sentence in re.split(r"(?<=[.!?])\s+|(?<=[。！？])", text.casefold()):
+        for term in MEMORY_FACET_TERMS.get(facet, ()):
+            pattern = rf"(?<![a-z0-9]){re.escape(term)}(?![a-z0-9])" if term.isascii() else term
+            match = re.search(pattern, sentence)
+            if not match:
+                continue
+            if facet in {"dataset", "metric", "baseline", "method"}:
+                before, after = sentence[:match.start()].strip(), sentence[match.end():].strip(" :：.。")
+                if re.search(
+                    r"\b(?:no|without|lack of|not)\b(?:\s+\w+){0,3}$"
+                    r"|(?:没有|未|无|不)(?:使用|设置|提供|报告|给出|采用|包含|比较|对比)?(?:任何|明确的)?$", before,
+                ) or re.match(
+                    r"(?:(?:is|are|was|were)\s+)?(?:not|none|unknown|missing|unavailable|unspecified|n/a|discussed)\b"
+                    r"|(?:未|无|未知|不详|缺失|没有)", after,
+                ):
+                    continue
+                if not after and (not before or re.search(
+                    r"\b(?:the|a|our|their|several|existing|other|strong|standard|multiple|with|compare|use|report)$"
+                    r"|(?:使用|采用|设置|比较|报告|多种|已有|现有)$", before,
+                )):
+                    continue
+            matches.add(term)
+    return matches
+
+
 def best_memory_facet_evidence_ref(
     hit: PaperMemoryHit,
     facet: str,
@@ -1052,9 +1066,7 @@ def best_memory_facet_evidence_ref(
     candidates: list[tuple[float, dict[str, str]]] = []
     for reference in memory_evidence_refs(hit.memory):
         text = normalize_space(reference.get("text", ""))
-        lower = text.lower()
-        facet_terms = MEMORY_FACET_TERMS.get(facet, ())
-        matched_facet_terms = [term for term in facet_terms if term in lower]
+        matched_facet_terms = matched_memory_facet_terms(text, facet)
         if not matched_facet_terms:
             continue
         matched_anchors = matched_retrieval_anchors(anchors, text)
@@ -1076,10 +1088,12 @@ def best_memory_facet_evidence_ref(
 def build_memory_synthesis(
     question: str,
     hits: list[PaperMemoryHit],
+    source_chunks: list[dict[str, Any]],
+    requested_facets: list[str],
     reliability_status: str,
     missing_terms: list[str] | None = None,
 ) -> tuple[str, list[MemoryClaim], list[str]]:
-    if not hits:
+    if not hits and not source_chunks:
         if reliability_status == "no_memory":
             return "当前项目还没有可用于回答的论文记忆。", [], ["先完成方向精读并生成 Paper Card。"]
         missing = f"；未覆盖：{', '.join((missing_terms or [])[:5])}" if missing_terms else ""
@@ -1090,7 +1104,6 @@ def build_memory_synthesis(
         )
 
     terms = memory_query_terms(question)
-    requested_facets = list(split_query_intent(question)["requested_facets"])
     selected: list[tuple[str, PaperMemoryHit, dict[str, str]]] = []
     if requested_facets:
         per_facet_limit = 2 if len(requested_facets) == 1 else 1
@@ -1109,56 +1122,16 @@ def build_memory_synthesis(
             if reference is not None:
                 selected.append(("", hit, reference))
 
-    coverage: dict[str, set[str]] = {}
-    for _, hit, reference in selected:
-        paper_id = normalize_space(hit.memory.get("paper_id", "")) or normalize_space(hit.memory.get("id", ""))
-        matched = score_term_overlap(reference.get("text", ""), terms, weight=0.1, max_score=1.0).matched_terms
-        for term in matched:
-            coverage.setdefault(term, set()).add(paper_id)
-
-    shared_terms = [
-        term
-        for term, paper_ids in sorted(coverage.items(), key=lambda item: (-len(item[1]), item[0]))
-        if len(paper_ids) >= 2
-    ]
-    selected_papers = {
-        normalize_space(hit.memory.get("paper_id", ""))
-        or normalize_space(hit.memory.get("id", ""))
-        for _, hit, _ in selected
-    }
-    full_text_papers = {
-        normalize_space(hit.memory.get("paper_id", ""))
-        or normalize_space(hit.memory.get("id", ""))
-        for _, hit, _ in selected
-        if memory_evidence_quality(hit.memory) == "full_text"
-    }
-    full_text_card_count = len(full_text_papers)
-    selected_pdf_count = sum(
-        1 for _, _, reference in selected if reference.get("source") == "pdf.full_text"
-    )
-    covered_facets = list(dict.fromkeys(facet for facet, _, _ in selected if facet))
-    facet_prefix = (
-        f"请求维度已覆盖 {len(covered_facets)}/{len(requested_facets)}（{', '.join(covered_facets) or '无'}）；"
-        if requested_facets
-        else ""
-    )
-    if shared_terms:
-        answer_summary = (
-            f"{facet_prefix}现有可靠证据中，{len(selected)} 条原文证据共同覆盖 "
-            f"`{', '.join(shared_terms[:3])}`；{selected_pdf_count} 条回答证据直接来自 PDF 全文，"
-            f"{full_text_card_count}/{len(selected_papers)} 篇命中论文的 Paper Card 整体达到全文级。"
-            "这支持“这些主题在多篇文献中被直接讨论”，但不自动证明论文结论一致或已经形成方向级共识。"
-        )
-    else:
-        answer_summary = (
-            f"{facet_prefix}当前找到 {len(selected)} 条可定位证据；{selected_pdf_count} 条回答证据直接来自 PDF 全文，"
-            f"{full_text_card_count}/{len(selected_papers)} 篇命中论文的 Paper Card 整体达到全文级；"
-            "证据可以定位与问题直接相关的单篇陈述，但尚未形成可跨论文复核的一致结论。"
-        )
-
-    claims: list[MemoryClaim] = []
+    claims = build_source_chunk_claims(source_chunks, requested_facets)
     for index, (facet, hit, reference) in enumerate(selected[:6], start=1):
         paper_id = normalize_space(hit.memory.get("paper_id", "")) or normalize_space(hit.memory.get("id", ""))
+        # Prefer the indexed citation when the same source is also embedded in a card.
+        if any(
+            paper_id in claim.paper_ids and (not requested_facets or claim.facet == facet)
+            and reference["text"] in claim.evidence_refs[0]["text"]
+            for claim in claims
+        ):
+            continue
         quality = (
             "full_text"
             if reference.get("source") == "pdf.full_text"
@@ -1189,19 +1162,63 @@ def build_memory_synthesis(
             ),
         )
 
+    if not claims:
+        return "当前命中只覆盖研究主题，没有找到用户指定维度的可定位原文证据。", [], []
+
+    # One source can answer several facets, but never counts as independent corroboration.
+    evidence = {
+        (ref["paper_id"], ref["snippet_id"]): ref
+        for claim in claims for ref in claim.evidence_refs
+    }
+    selected_papers = {ref["paper_id"] for ref in evidence.values()}
+    selected_pdf_count = sum(ref["source"] == "pdf.full_text" for ref in evidence.values())
+    coverage: dict[str, set[str]] = {}
+    for ref in evidence.values():
+        matched = score_term_overlap(ref["text"], terms, weight=0.1, max_score=1.0).matched_terms
+        for term in matched:
+            coverage.setdefault(term, set()).add(ref["paper_id"])
+    shared_terms = [
+        term
+        for term, paper_ids in sorted(coverage.items(), key=lambda item: (-len(item[1]), item[0]))
+        if len(paper_ids) >= 2
+    ]
+    if source_chunks:
+        evidence_scope = f"引用涉及 {len(selected_papers)} 篇论文，未把生成的记忆摘要当作直接证据"
+    else:
+        full_text_papers = {
+            hit.memory.get("paper_id") or hit.memory.get("id")
+            for _, hit, _ in selected
+            if memory_evidence_quality(hit.memory) == "full_text"
+        }
+        evidence_scope = f"{len(full_text_papers)}/{len(selected_papers)} 篇命中论文的 Paper Card 整体达到全文级"
+    covered_facets = [facet for facet in requested_facets if any(claim.facet == facet for claim in claims)]
+    facet_prefix = (
+        f"请求维度已覆盖 {len(covered_facets)}/{len(requested_facets)}（{', '.join(covered_facets) or '无'}）；"
+        if requested_facets
+        else ""
+    )
+    if shared_terms:
+        answer_summary = (
+            f"{facet_prefix}现有可靠证据中，{len(evidence)} 条原文证据共同覆盖 "
+            f"`{', '.join(shared_terms[:3])}`；{selected_pdf_count} 条回答证据直接来自 PDF 全文，"
+            f"{evidence_scope}。"
+            "这支持“这些主题在多篇文献中被直接讨论”，但不自动证明论文结论一致或已经形成方向级共识。"
+        )
+    else:
+        answer_summary = (
+            f"{facet_prefix}当前找到 {len(evidence)} 条可定位证据；{selected_pdf_count} 条回答证据直接来自 PDF 全文，"
+            f"{evidence_scope}；"
+            "证据可以定位与问题直接相关的单篇陈述，但尚未形成可跨论文复核的一致结论。"
+        )
+
     unanswered_parts: list[str] = []
-    for facet in requested_facets:
-        if facet not in covered_facets:
-            unanswered_parts.append(f"请求维度 `{facet}` 没有可定位原文证据。")
-    if missing_terms:
-        unanswered_parts.append(f"原文证据尚未覆盖：{', '.join(missing_terms[:5])}。")
-    if len(selected) < 2:
+    if len(selected_papers) < 2:
         unanswered_parts.append("缺少第二篇独立论文，不能判断该观察是否可复现或具有方向代表性。")
-    if selected_pdf_count < len(selected):
+    if selected_pdf_count < len(evidence):
         unanswered_parts.append("部分命中仅有摘要证据或未验证补充文本，方法、实验设置和失败边界仍需回到 PDF 核验。")
-    if not shared_terms and len(selected) >= 2:
+    if not shared_terms and len(selected_papers) >= 2:
         unanswered_parts.append("多篇命中的原文没有形成共同问题词项，不能把它们合并为统一结论。")
-    return answer_summary, claims, list(dict.fromkeys(unanswered_parts))
+    return answer_summary, claims, unanswered_parts
 
 
 def normalize_memory_claim_confidence(evidence_quality: str, source_confidence: str) -> str:
@@ -1311,19 +1328,8 @@ def memory_evidence_refs(record: dict[str, Any]) -> list[dict[str, str]]:
                 "page": normalize_space(snippet.get("page", "")),
             },
         )
-    if references:
-        return references
-    title = normalize_space(record.get("title", ""))
-    return [
-        {
-            "id": "title",
-            "source": "metadata.title",
-            "text": title,
-            "confidence": "low",
-            "section": "title",
-            "page": "",
-        },
-    ] if title else []
+    # A title can rank a candidate, but it is not an original source snippet.
+    return references
 
 
 def memory_evidence_quality(record: dict[str, Any]) -> str:
@@ -1418,11 +1424,17 @@ def render_research_memory_answer_markdown(answer: ResearchMemoryAnswer) -> str:
             f"Top K: {answer.top_k}",
             f"Reliability: {answer.reliability_status}",
             f"Reliability reason: {answer.reliability_reason}",
+            f"Answer status: {answer.query_coverage.get('answer_status', 'unknown')}",
+            f"Memory hits: {len(answer.hits)}; raw chunks: {len(answer.source_chunks)}",
             "## Query Coverage",
             (
                 f"Coverage: {float(answer.query_coverage.get('coverage') or 0.0):.0%}; "
                 f"matched={', '.join(answer.query_coverage.get('matched_terms', [])) or 'none'}; "
                 f"missing={', '.join(answer.query_coverage.get('missing_terms', [])) or 'none'}."
+            ),
+            (
+                f"Covered facets: {', '.join(answer.query_coverage.get('covered_facets', [])) or 'none'}; "
+                f"missing facets: {', '.join(answer.query_coverage.get('missing_facets', [])) or 'none'}."
             ),
             "## Direction Memory",
             direction,
@@ -1430,7 +1442,8 @@ def render_research_memory_answer_markdown(answer: ResearchMemoryAnswer) -> str:
             answer.answer,
             "## Structured Claims",
             "\n".join(
-                f"- [{claim.id}; {claim.support_status}; {claim.confidence}] {claim.statement}"
+                f"- [{claim.id}; {claim.support_status}; {claim.confidence}; "
+                f"{', '.join(ref['snippet_id'] for ref in claim.evidence_refs)}] {claim.statement}"
                 for claim in answer.claims
             )
             or "- none",

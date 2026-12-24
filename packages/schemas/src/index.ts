@@ -482,20 +482,7 @@ export interface ApiResearchMemoryQueryResponse {
     answer_summary?: string;
     claims?: ApiResearchMemoryClaim[];
     unanswered_parts?: string[];
-    query_coverage?: {
-        anchor_terms?: string[];
-        matched_terms?: string[];
-        missing_terms?: string[];
-        scientific_query?: string;
-        answer_constraints?: string[];
-        requested_facets?: string[];
-        covered_facets?: string[];
-        missing_facets?: string[];
-        facet_status?: "covered" | "partial" | "uncovered" | "not_requested";
-        coverage?: number;
-        minimum_coverage?: number;
-        status?: "covered" | "partial" | "uncovered";
-    };
+    query_coverage?: ApiSchema<"MemoryQueryCoverage">;
     source_chunks?: ApiRagSearchHit[];
     artifact: ApiArtifact;
     warnings: string[];
@@ -569,6 +556,8 @@ export interface ApiRagSearchResponse {
     hits: ApiRagSearchHit[];
     warnings: string[];
 }
+export type ApiRagQuoteSpan = ApiSchema<"RagQuoteSpan">;
+export type ApiRagAnswerDimensions = ApiSchema<"RagAnswerDimensions">;
 export interface ApiRagAnswerClaim {
     id: string;
     statement: string;
@@ -576,6 +565,7 @@ export interface ApiRagAnswerClaim {
     confidence: "low" | "medium" | "high";
     evidence_level: ApiEvidenceLevel;
     verification: ApiRagClaimVerification;
+    quote_spans?: ApiRagQuoteSpan[];
 }
 export interface ApiRagClaimVerification {
     status: "supported" | "contradicted" | "insufficient" | "not_checked";
@@ -587,6 +577,7 @@ export interface ApiRagClaimVerification {
     prompt_version: string;
 }
 export interface ApiRagCitationValidation {
+    conflicting_claim_ids?: string[];
     available_citation_ids: string[];
     used_citation_ids: string[];
     rejected_citation_ids: string[];
@@ -600,6 +591,7 @@ export interface ApiRagQualityCheck {
     remediation: string;
 }
 export interface ApiRagQualityAssessment {
+    dimensions?: ApiRagAnswerDimensions | null;
     evaluation_id: string;
     quality_status: "strong_evidence" | "review_required" | "safe_refusal" | "insufficient_evidence";
     score: number | null;

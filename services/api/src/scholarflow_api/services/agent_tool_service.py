@@ -401,19 +401,17 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             ),
             diff=(
                 "+ Workflow tool research_memory_query\n"
-                "+ Retrieved paper memories"
+                f"+ {answer.retrieval_summary}；{answer.answer_status}"
             ),
             now=now,
         )
         return ToolResult(
             tool="research_memory_query",
             status="success",
-            summary=(
-                "已从 Paper Memory Bank 检索 "
-                f"{len(answer.hits)} 篇相关论文记忆。"
-            ),
+            summary=answer.workflow_summary,
             summary_metrics={
                 "memory_hit_count": len(answer.hits),
+                "raw_chunk_count": len(answer.source_chunks),
                 "artifact_count": 1,
                 **build_warning_summary_metrics(answer.warnings),
             },
@@ -422,6 +420,8 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
                 "artifact": artifact,
                 "hit_count": len(answer.hits),
                 "memory_hit_count": len(answer.hits),
+                "raw_chunk_count": len(answer.source_chunks),
+                "answer_status": answer.answer_status,
                 "total_memories": answer.total_memories,
                 "reliability_status": answer.reliability_status,
                 "warnings": answer.warnings,

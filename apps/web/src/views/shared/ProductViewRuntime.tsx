@@ -450,11 +450,15 @@ function ProjectNavigator({
 
 export function buildMemoryEvidenceBoundary(
   hits: NonNullable<ApiResearchMemoryQueryResponse["hits"]>,
+  chunks: NonNullable<ApiResearchMemoryQueryResponse["source_chunks"]>,
 ): { title: string; message: string } | null {
-  if (!hits.length) {
+  if (!hits.length && !chunks.length) {
     return null;
   }
-  const levels = hits.map((hit) => normalizeEvidencePack(normalizeResearchSight(hit.research_sight).evidence_pack).evidence_level);
+  const levels = [
+    ...hits.map((hit) => normalizeEvidencePack(normalizeResearchSight(hit.research_sight).evidence_pack).evidence_level),
+    ...chunks.map((chunk) => chunk.evidence_level),
+  ];
   const limitedCount = levels.filter(
     (level) =>
       level === "supplemental_text" ||
@@ -466,7 +470,7 @@ export function buildMemoryEvidenceBoundary(
   if (limitedCount > 0 && fullTextCount === 0) {
     return {
       title: "摘要级证据，不是全文结论",
-      message: `当前 ${hits.length} 条 memory hit 主要来自摘要级或元数据级 Paper Card。回答可用于定位线索，但不能当作已经核验全文后的确定判断。`,
+      message: "当前命中的记忆和片段没有已核验的 PDF 全文。回答可用于定位线索，但不能视为已核验全文的结论。",
     };
   }
   return null;

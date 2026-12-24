@@ -2,14 +2,86 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 from statistics import fmean
 from typing import Any
 
+from scholarflow_api.rag_answer import conflicting_claim_ids, render_answer_text
+from scholarflow_api.rag_context import complete_quote_span
+from scholarflow_api.rag_focus import QuestionFocus
 
 QUALITY_DISCLAIMER = (
-    "该分数只检查可追溯性、证据等级、检索强度和拒答边界，"
+    "证据链分结合可追溯性、证据等级、检索强度及切题且有原文支持的回答比例；"
+    "相关性与覆盖按问题要点估计，忠实性按完整引文核对。无独立参考答案时正确性未知。"
     "不判断论文结论是否真实、实验是否可复现，也不能替代研究者阅读全文。"
 )
+
+
+def _faithful_quote(claim: dict[str, Any], sources: dict[str, dict[str, Any]]) -> bool:
+    ids = _unique_strings(claim.get("citation_ids"))
+    if not ids or set(ids) != set(_unique_strings(claim["verification"].get("citation_ids"))):
+        return False
+    spans = claim.get("quote_spans") or []
+    if spans and (not isinstance(spans, list) or len(spans) != len(ids)):
+        return False
+    for key in ids:
+        source = sources.get(key, {})
+        text = str(source.get("text") or "")
+        if not source.get("paper_id") or not key.startswith(str(source["paper_id"]) + ":"):
+            return False
+        start, end = 0, len(text)
+        if spans:
+            span = next((s for s in spans if isinstance(s, dict) and s.get("citation_id") == key), None)
+            if not span or type(span.get("start")) is not int or type(span.get("end")) is not int:
+                return False
+            start, end = span["start"], span["end"]
+        actual = complete_quote_span(str(claim.get("statement") or ""), text, start, end)
+        if not actual or (spans and actual != (start, end)):
+            return False
+    return True
+
+
+def _answer_dimensions(
+    answer: dict[str, Any],
+    published: list[dict[str, Any]],
+    sources: dict[str, dict[str, Any]],
+    traceability: float,
+    safe_refusal: bool,
+) -> tuple[dict[str, Any], float]:
+    focus = QuestionFocus.parse(str(answer.get("question") or ""))
+    covered: set[str] = set()
+    relevant = faithful = grounded = 0
+    body = str(answer.get("answer") or "").strip()
+    # Check the released text itself, not only the claims stored next to it.
+    consistent = bool(body) and (
+        (len(published) == 1 and body == published[0].get("statement"))
+        or (all(c.get("statement") and c.get("citation_ids") for c in published)
+            and any(body == render_answer_text(published, language=lang) for lang in ("zh", "en")))
+    )
+    for claim in published:
+        match = focus.match(str(claim.get("statement") or ""))
+        supported = consistent and _faithful_quote(claim, sources)
+        faithful += int(supported)
+        if consistent and match.relevant:
+            relevant += 1
+            if supported:
+                grounded += 1
+                covered.update(match.matched)
+    count = len(published)
+    aspects = focus.aspects
+    validation = answer.get("citation_validation") or {}
+    conflict = bool(isinstance(validation, dict) and validation.get("conflicting_claim_ids"))
+    conflict = conflict or bool(conflicting_claim_ids(focus, published))
+    dimensions = {
+        "traceability": round(traceability, 4) if count else None,
+        "relevance": round(relevant / count, 4) if count else None,
+        "faithfulness": round(faithful / count, 4) if count else None,
+        "coverage": round(len(aspects & covered) / len(aspects), 4) if aspects and not safe_refusal else None,
+        "correctness": "unknown",
+        "missing_aspects": sorted(aspects - covered),
+        "conflict": conflict,
+    }
+    return dimensions, grounded / count if count else 0.0
 
 
 def assess_rag_answer(
@@ -43,10 +115,11 @@ def assess_rag_answer(
         item for item in (answer.get("citations") or [])
         if isinstance(item, dict)
     ]
+    counts = Counter(str(c.get("citation_id") or "") for c in citations)
     citation_map = {
         str(item.get("citation_id") or ""): item
         for item in citations
-        if str(item.get("citation_id") or "")
+        if item.get("citation_id") and counts[str(item["citation_id"])] == 1
     }
     validation = (
         answer.get("citation_validation")
@@ -70,10 +143,12 @@ def assess_rag_answer(
         validation.get("rejected_citation_ids") or []
     )
 
+    claimed_ids: set[str] = set()
     traceable_claims = 0
     for claim in supported_claims:
         claim_ids = _unique_strings(claim.get("citation_ids") or [])
-        if claim_ids and all(item in citation_map for item in claim_ids):
+        claimed_ids.update(claim_ids)
+        if claim_ids and all(item in valid_used_ids for item in claim_ids):
             traceable_claims += 1
 
     answer_kind = str(answer.get("answer_kind") or "no_answer")
@@ -146,14 +221,14 @@ def assess_rag_answer(
         _check(
             "answer_boundary",
             "回答边界",
-            "pass" if safe_refusal or supported_claims else "fail",
+            "pass" if safe_refusal or supported_claims else "warn",
             (
                 "无可靠命中时保持空答案，拒答边界正确。"
                 if safe_refusal
                 else (
                     f"{len(supported_claims)} 条主张由逐字引用、模型语义检查或人工确认直接支持。"
                     if supported_claims
-                    else "响应既没有可靠拒答，也没有可核验主张。"
+                    else "检索结果不足以支持可发布的回答；请核对未答项及原文。"
                 )
             ),
             "补充相关论文或上传 PDF 后重新检索。"
@@ -163,7 +238,7 @@ def assess_rag_answer(
         _check(
             "claim_traceability",
             "主张可追溯性",
-            "pass" if claim_traceability == 1.0 else "fail",
+            "not_applicable" if not supported_claims else "pass" if claim_traceability == 1.0 else "fail",
             (
                 f"{traceable_claims}/{len(supported_claims)} 条直接支持主张"
                 "只使用当前响应中的 citation ID。"
@@ -257,7 +332,7 @@ def assess_rag_answer(
         ),
         _check(
             "query_relevance",
-            "问题覆盖",
+            "检索片段锚点覆盖",
             (
                 "not_applicable"
                 if safe_refusal
@@ -278,7 +353,7 @@ def assess_rag_answer(
         ),
         _check(
             "claim_rejection",
-            "生成主张过滤",
+            "候选主张过滤",
             (
                 "not_applicable"
                 if safe_refusal
@@ -291,7 +366,7 @@ def assess_rag_answer(
                 if safe_refusal
                 else f"引用校验器拒绝了 {rejected_claim_count} 条候选主张。"
             ),
-            "查看被拒绝原因；若持续出现，应调整生成提示或改用逐字证据。"
+            "查看候选主张的拒绝原因及上下文，核对条件、归属与相互冲突的引文。"
             if rejected_claim_count
             else "",
         ),
@@ -311,6 +386,9 @@ def assess_rag_answer(
         "insufficient_claims": verification_counts["insufficient"],
         "not_checked_claims": verification_counts["not_checked"],
     }
+    dimensions, grounded_fraction = _answer_dimensions(
+        answer, supported_claims, citation_map, claim_traceability, safe_refusal,
+    )
     strengths: list[str] = []
     risks: list[str] = []
     if safe_refusal:
@@ -327,6 +405,7 @@ def assess_rag_answer(
             max(
                 0.0,
                 100.0
+                * grounded_fraction
                 * (
                     0.20 * claim_traceability
                     + 0.15 * citation_integrity
@@ -339,6 +418,14 @@ def assess_rag_answer(
         )
         strong = (
             score >= 80
+            and dimensions["coverage"] == 1
+            and grounded_fraction == 1
+            and not dimensions["conflict"]
+            and not answer.get("unanswered_parts")
+            and claim_traceability == 1
+            and claimed_ids == set(used_ids)
+            and len(citation_map) == len(citations)
+            and not rejected_citation_ids
             and full_text_coverage == 1.0
             and mean_retrieval_score >= 0.35
             and mean_anchor_coverage >= 0.4
@@ -365,18 +452,27 @@ def assess_rag_answer(
     if supported_claims and mean_anchor_coverage < 0.3:
         risks.append("已用证据只覆盖少量问题锚点，可能是在回答相邻主题而不是用户问题。")
     if rejected_claim_count:
-        risks.append("生成模型曾产生未通过证据校验的候选主张。")
+        risks.append("存在未通过证据校验或相关性检查的候选主张。")
+    if dimensions["conflict"]:
+        risks.append("证据间存在冲突，不能据此给出一致结论。")
+    if supported_claims and dimensions["relevance"] != 1:
+        risks.append("回答与问题不完全相关，或正文与已核验主张不一致。")
+    if supported_claims and dimensions["faithfulness"] != 1:
+        risks.append("部分回答无法通过完整引文与引用范围复核。")
+    if dimensions["missing_aspects"] and not safe_refusal:
+        risks.append("缺少有原文支持的回答要点：" + "、".join(dimensions["missing_aspects"]))
     if verification_counts["contradicted"]:
         risks.append("候选主张与引用在否定、比较方向、实体或关系上存在矛盾。")
     if verification_counts["not_checked"]:
         risks.append("部分候选主张仅通过引用格式和词面检查，未完成语义支持验证。")
     if supported_claims:
-        risks.append("证据链分只衡量可追溯性，不代表结论真实。")
+        risks.append("证据链分衡量回答与原文的对应情况，不代表结论真实。")
 
     return {
         "evaluation_id": evaluation_id,
         "quality_status": quality_status,
         "score": score,
+        "dimensions": dimensions,
         "metrics": metrics,
         "checks": checks,
         "strengths": list(dict.fromkeys(strengths)),

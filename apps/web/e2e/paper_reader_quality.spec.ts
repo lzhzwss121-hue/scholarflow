@@ -912,7 +912,8 @@ test("paper memory prioritizes synthesis and collapses per-paper research notes"
   await expect(page.locator('[aria-label="memory query coverage"]')).toContainText("未覆盖：跨模型复现");
   await expect(page.locator('[aria-label="memory query coverage"]')).toContainText("有证据：失败模式");
   await expect(page.locator('[aria-label="memory query coverage"]')).toContainText("待补证：对照基线");
-  await expect(page.getByTitle("可靠命中的原文证据对用户问题锚点的联合覆盖率。")).toHaveText("问题覆盖 67%");
+  await expect(page.getByTitle("可靠命中的原文证据对用户问题锚点的联合覆盖率。")).toHaveText("检索锚点覆盖 67%");
+  await expect(page.getByLabel("memory answer", { exact: true })).toContainText("原文命中未记录");
   await expect(page.locator('[aria-label="memory synthesized claims"]')).toContainText("失败模式");
   await expect(page.locator('[aria-label="memory synthesized claims"]')).toContainText("results · p.7");
   await expect(page.locator('[aria-label="memory unanswered parts"]')).toContainText("仍缺少跨模型复现实验");

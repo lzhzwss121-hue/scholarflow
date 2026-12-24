@@ -35,7 +35,6 @@ from scholarflow_api.schemas import (
 )
 from scholarflow_api.services.workflow_response import (
     experiment_step_status,
-    memory_step_status,
     workflow_step_state,
 )
 
@@ -164,7 +163,7 @@ def query_project_research_memory(project_id: str, payload: ResearchMemoryQueryR
             session_id,
             "memory.retrieve",
             "running",
-            f"正在从 Paper Memory Bank 检索 {payload.top_k} 篇相关论文。",
+            f"正在检索至多 {payload.top_k} 篇论文记忆及项目原文。",
             now,
         )
         answer = query_research_memory(
@@ -183,27 +182,23 @@ def query_project_research_memory(project_id: str, payload: ResearchMemoryQueryR
             kind="markdown",
             content_markdown=render_research_memory_answer_markdown(answer),
             content_json=answer_json,
-            diff="+ Retrieved 3-8 paper memories\n+ Generated memory-grounded answer",
+            diff=f"+ {answer.retrieval_summary}\n+ Answer status: {answer.answer_status}",
             now=now,
         )
         insert_tool_event(
             connection,
             session_id,
             "memory.retrieve",
-            "done" if answer.hits else "queued",
-            f"命中 {len(answer.hits)} 篇论文记忆；memory bank 总量 {answer.total_memories}。",
+            "done" if answer.hits or answer.source_chunks else "blocked",
+            f"{answer.retrieval_summary}；memory bank 总量 {answer.total_memories}。",
             now,
         )
         insert_tool_event(
             connection,
             session_id,
             "memory.answer",
-            "done" if answer.hits else "queued",
-            (
-                f"已生成基于 {len(answer.hits)} 篇论文记忆的回答 artifact。"
-                if answer.hits
-                else "没有可靠记忆命中；已保存证据边界与下一步建议，未生成科研结论。"
-            ),
+            "done" if answer.answer_status == "complete" else answer.answer_status,
+            answer.workflow_summary,
             now,
         )
         update_project_stage(connection, project_id, "research-memory", now)
@@ -221,14 +216,15 @@ def query_project_research_memory(project_id: str, payload: ResearchMemoryQueryR
         claims=[claim.to_dict() for claim in answer.claims],
         unanswered_parts=answer.unanswered_parts,
         query_coverage=answer.query_coverage,
+        source_chunks=answer.source_chunks,
         artifact=Artifact.model_validate(artifact),
         warnings=answer.warnings,
         workflow_steps=[
             workflow_step_state(
                 step_id="paper-memory",
-                status=memory_step_status(len(answer.hits), answer.warnings),
+                status=answer.answer_status,
                 label="Paper Memory",
-                summary=f"命中 {len(answer.hits)} 篇论文记忆；memory bank 总量 {answer.total_memories}。",
+                summary=answer.workflow_summary,
                 warnings=answer.warnings,
                 updated_at=now,
                 artifacts=[artifact],

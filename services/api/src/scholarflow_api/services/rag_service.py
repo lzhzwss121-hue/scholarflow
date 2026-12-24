@@ -12,7 +12,7 @@ from scholarflow_api.api_helpers import (
 from scholarflow_api.database import get_connection, new_id, utc_now
 from scholarflow_api.full_text import provided_full_text, resolve_open_full_text
 from scholarflow_api.paper_card import paper_slug
-from scholarflow_api.rag_answer import answer_project_rag, render_rag_answer_markdown
+from scholarflow_api.rag_answer import answer_project_rag, render_rag_answer_markdown, supported_claims
 from scholarflow_api.rag_evaluation import (
     assess_rag_answer,
     insert_rag_evaluation,
@@ -186,9 +186,10 @@ def create_project_rag_answer(
             connection,
             session_id,
             "rag.answer",
-            "done" if answer["claims"] else "partial",
+            "done" if answer["status"] == "complete" else "partial",
             (
-                f"记录 {len(answer['claims'])} 条带结构化验证状态的主张；"
+                f"发布 {len(supported_claims(answer['claims']))} 条主张；"
+                f"未答 {len(answer['unanswered_parts'])} 项；"
                 f"模式 {answer['answer_kind']}。"
             ),
             now,

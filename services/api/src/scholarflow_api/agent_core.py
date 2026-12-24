@@ -1159,6 +1159,8 @@ def sanitize_tool_result_data(data: dict[str, Any]) -> dict[str, Any]:
         "paper_count",
         "hit_count",
         "memory_hit_count",
+        "raw_chunk_count",
+        "answer_status",
         "total_memories",
         "review_status",
         "round_read_count",
@@ -1217,9 +1219,11 @@ def qualify_tool_result(result: ToolResult) -> ToolResult:
     elif result.tool == "research_memory_query":
         reliability = str(data.get("reliability_status") or "")
         hit_count = int(data.get("hit_count") or data.get("memory_hit_count") or 0)
-        if reliability == "no_reliable_hit" or hit_count <= 0:
+        raw_count = int(data.get("raw_chunk_count") or 0)
+        answer_status = data.get("answer_status")
+        if reliability in {"no_memory", "no_reliable_hit"} or not (hit_count or raw_count) or answer_status == "blocked":
             status = "blocked"
-        elif data.get("warnings"):
+        elif answer_status == "partial" or (not answer_status and data.get("warnings")):
             status = "partial"
     elif result.tool == "research_decision":
         decision_status = str(data.get("decision_status") or "partial")

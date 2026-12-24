@@ -14,6 +14,7 @@ import type {
 } from "@scholarflow/schemas";
 import { isAbortError, isRetrievalWarning, normalizeApiError } from "../apiClient";
 import { getArtifact, saveArtifact } from "../services/artifactService";
+import { memoryEvidence } from "../lib/memoryEvidence";
 import { searchProjectLiterature } from "../services/literatureService";
 import {
   createProjectPaperCard,
@@ -461,6 +462,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     }
     if (restored.memoryResult) {
       setMemoryResult(restored.memoryResult);
+      setMemoryMessage(memoryEvidence(restored.memoryResult).summary);
       if (restored.memoryResult.question.trim()) {
         setMemoryQuestion(restored.memoryResult.question);
       }
@@ -468,6 +470,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     }
     if (restored.ragAnswer) {
       setRagAnswer(restored.ragAnswer);
+      setRagMessage(ragSummary(restored.ragAnswer));
       if (restored.ragAnswer.question.trim()) {
         setRagQuestion(restored.ragAnswer.question);
       }
@@ -902,11 +905,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
       setMemoryResult(result);
       setLastSavedArtifact(result.artifact);
       applyBackendWorkflowSteps(result.workflow_steps);
-      setMemoryMessage(
-        result.reliability_status === "no_reliable_hit"
-          ? "当前记忆没有可靠证据回答此问题。建议重新检索或补充 PDF。"
-          : `论文记忆回答已生成：命中 ${result.hits.length} 篇，memory bank 总量 ${result.total_memories}。`,
-      );
+      setMemoryMessage(memoryEvidence(result).summary);
       await loadProjectResources(projectId, guard);
     } catch (error) {
       if (!isAbortError(error) && guard.isCurrent()) {
@@ -958,11 +957,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
       if (result.artifact) {
         setLastSavedArtifact(result.artifact);
       }
-      setRagMessage(
-        result.status === "no_reliable_hit"
-          ? "原文索引没有达到门槛的证据，系统已拒绝生成回答。"
-          : `原文 RAG 已返回 ${result.citations.length} 条引用、${result.claims.length} 条通过校验的主张。`,
-      );
+      setRagMessage(ragSummary(result));
       await loadProjectResources(projectId, guard);
     } catch (error) {
       if (!isAbortError(error) && guard.isCurrent()) {
@@ -1291,6 +1286,7 @@ function buildWorkflowSteps(input: {
     (input.literatureCoverage.off_topic_count ?? 0) > 0 ||
     (input.literatureCoverage.weak_match_count ?? 0) > 0 ||
     (hasPapers && returnedCount < 5);
+  const memory = input.memoryResult ? memoryEvidence(input.memoryResult) : null;
   const directionStatus = input.directionReview?.review_status ?? null;
   const directionRunActive = Boolean(
     input.directionRun && !isTerminalDirectionRunStatus(input.directionRun.status),
@@ -1392,12 +1388,12 @@ function buildWorkflowSteps(input: {
     toWorkflowStepView({
       id: "paper-memory",
       label: "Paper Memory",
-      summary: input.memoryResult ? `${input.memoryResult.hits.length} 条命中` : "基于已读论文检索 3-8 篇",
+      summary: memory?.summary ?? "检索论文记忆与原文证据",
       status: resolveStepStatus({
-        blocked: !hasProject || !input.directionReview || input.apiStatus === "offline",
+        blocked: !hasProject || (!memory && !input.directionReview) || input.apiStatus === "offline" || memory?.status === "blocked",
         running: input.memoryBusy,
-        partial: Boolean(input.memoryResult && input.memoryResult.hits.length === 0),
-        complete: Boolean(input.memoryResult && input.memoryResult.hits.length > 0),
+        partial: memory?.status === "partial" || memory?.status === "unknown",
+        complete: memory?.status === "complete",
       }),
       warnings: input.memoryResult?.warnings ?? [],
       errors: [],
@@ -1446,6 +1442,13 @@ function buildWorkflowSteps(input: {
   ];
 
   return mergeBackendWorkflowSteps(localSteps, input.backendWorkflowSteps);
+}
+
+function ragSummary(result: ApiRagAnswerResponse): string {
+  if (result.status === "failed") return "原文问答未完成，请检查运行记录。";
+  if (result.status === "no_reliable_hit") return "原文索引没有达到门槛的证据，系统已拒绝生成回答。";
+  const count = result.claims.filter((claim) => claim.verification.status === "supported").length;
+  return `原文检索命中 ${result.citations.length} 段，当前有 ${count} 条主张通过支持检查。`;
 }
 
 function isDecisionEvidencePartial(decision: ApiResearchDecisionResponse | null): boolean {

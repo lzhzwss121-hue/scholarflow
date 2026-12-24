@@ -10,6 +10,7 @@ import {
 import type {
   ApiRagAnswerResponse,
   ApiRagQualityAssessment,
+  ApiRagQuoteSpan,
   ApiRagSearchHit,
 } from "@scholarflow/schemas";
 
@@ -44,7 +45,7 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
     );
   }
 
-  if (result.status === "no_reliable_hit" || result.answer_kind === "no_answer") {
+  if (result.status === "no_reliable_hit") {
     return (
       <section className="rag-empty-panel" aria-label="rag no reliable hit">
         <AlertTriangle size={22} />
@@ -59,7 +60,7 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
             <li>在问题中写明任务对象、数据集、指标或失败模式。</li>
           </ul>
           <RetrievalExplanation result={result} compact />
-          <RagQualityPanel assessment={result.quality_assessment ?? null} compact />
+          <RagQualityPanel result={result} />
           <WarningList title="检索状态" items={result.warnings} />
         </div>
       </section>
@@ -68,19 +69,28 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
 
   const usedCitations = new Set(result.citation_validation.used_citation_ids);
   const citationNumbers = new Map(result.citations.map((citation, i) => [citation.citation_id, i + 1]));
+  const dimensions = result.quality_assessment?.dimensions;
+  const conflict = hasConflictingEvidence(result);
+  const hasAnswer = result.answer_kind !== "no_answer" && result.answer.trim().length > 0;
+  const spans = result.claims.flatMap((claim) =>
+    claim.verification.status === "supported"
+      ? (claim.quote_spans ?? []).filter((span) => claim.citation_ids.includes(span.citation_id))
+      : [],
+  );
   return (
     <section className="rag-answer-workspace" aria-label="evidence grounded rag answer">
       <header className="rag-answer-heading">
         <div>
           <p className="section-kicker">
-            {result.answer_kind === "grounded_synthesis" ? "综合回答" : "原文摘录"}
+            {!hasAnswer ? "未形成结论" : result.answer_kind === "grounded_synthesis" ? "综合回答" : "原文摘录"}
           </p>
           <h2>{result.question}</h2>
           <p>逐字匹配只说明文字一致，不代表原文支持该结论，也不证明结论真实。</p>
         </div>
         <div className="rag-status-cluster" aria-label="rag answer status">
-          <span data-status={result.status}>
-            {result.status === "complete" ? "已回答" : "部分回答"}
+          <span data-status={dimensions && hasAnswer && !conflict ? result.status : "partial"}>
+            {conflict ? "证据冲突" : !hasAnswer ? "证据不足" :
+              !dimensions ? "未记录分项评估" : result.status === "complete" ? "已回答" : "部分回答"}
           </span>
           <span>{result.retrieval.retrieval_mode === "hybrid" ? "混合检索" : "关键词检索"}</span>
           <span>{result.citations.length} 条证据</span>
@@ -89,9 +99,13 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
         </div>
       </header>
 
-      <div className="rag-answer-body">
-        <p>{result.answer}</p>
-      </div>
+      {hasAnswer ? (
+        <div className="rag-answer-body">
+          <p>{result.answer}</p>
+        </div>
+      ) : (
+        <p className="rag-validation-warning">已检索到相关片段，但无法从中确认问题所要求的结论。</p>
+      )}
 
       <AnswerBoundaries result={result} />
 
@@ -99,19 +113,18 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
         <div className="rag-validation-warning">
           <AlertTriangle size={17} />
           <span>
-            已拒绝 {result.citation_validation.rejected_claim_count} 条未通过证据校验的模型主张；
-            它们没有进入上方回答。
+            已排除 {result.citation_validation.rejected_claim_count} 条未通过证据或相关性检查的候选主张。
           </span>
         </div>
       ) : null}
 
-      <div className="rag-evidence-heading">
+      {result.claims.length > 0 && <div className="rag-evidence-heading">
         <div>
           <ShieldCheck size={18} />
           <h3>逐条核对主张</h3>
         </div>
         <span>选择证据编号，跳转到对应原文</span>
-      </div>
+      </div>}
 
       <div className="rag-claim-grid" aria-label="rag claim verification results">
         {result.claims.map((claim, index) => (
@@ -174,6 +187,7 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
           <CitationEvidenceCard
             citation={citation}
             citationNumber={index + 1}
+            ranges={spans.filter((span) => span.citation_id === citation.citation_id)}
             isUsed={usedCitations.has(citation.citation_id)}
             key={citation.citation_id}
           />
@@ -191,22 +205,57 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
         </span>
       </div>
       <RetrievalExplanation result={result} />
-      <RagQualityPanel assessment={result.quality_assessment ?? null} />
+      <RagQualityPanel result={result} />
       <WarningList title="RAG 状态" items={result.warnings} />
     </section>
   );
 }
 
-function RagQualityPanel({
-  assessment,
-  compact = false,
-}: {
-  assessment: ApiRagQualityAssessment | null;
-  compact?: boolean;
-}) {
-  if (!assessment) {
-    return null;
+function hasConflictingEvidence(result: ApiRagAnswerResponse) {
+  return Boolean(result.quality_assessment?.dimensions?.conflict ||
+    result.citation_validation.conflicting_claim_ids?.length);
+}
+
+function RagQualityPanel({ result }: { result: ApiRagAnswerResponse }) {
+  const assessment = result.quality_assessment;
+  const compact = result.status === "no_reliable_hit";
+  const dimensions = assessment?.dimensions;
+  const answerMetrics = [
+    ["主张可追溯", formatDimension(dimensions?.traceability)],
+    ["回答相关性", formatDimension(dimensions?.relevance)],
+    ["主张忠实性", formatDimension(dimensions?.faithfulness)],
+    ["问题覆盖", formatDimension(dimensions?.coverage)],
+    ["事实正确性", dimensions?.correctness === "correct" ? "正确" :
+      dimensions?.correctness === "incorrect" ? "错误" : "未知"],
+  ];
+  const dimensionGrid = (
+    <div className="rag-quality-metrics" aria-label="rag answer dimensions">
+      {answerMetrics.map(([label, value]) => (
+        <div key={label}><span>{label}</span><strong>{value}</strong></div>
+      ))}
+    </div>
+  );
+  if (!assessment || !dimensions) {
+    return (
+      <section className="rag-quality-panel" aria-label="rag automated evidence quality">
+        <p className="rag-quality-disclaimer">
+          {assessment ? "旧版评分未区分切题程度与主张忠实性。" : "没有保存分项评估。"}
+          请重新查询以获取当前评估，引用可定位不等同于结论正确。
+        </p>
+        {dimensionGrid}
+      </section>
+    );
   }
+  // An extractive answer may be partial yet fully traceable. Only suppress inconsistent verdicts.
+  const conflict = hasConflictingEvidence(result);
+  const inconsistentVerdict =
+    (assessment.quality_status === "safe_refusal" && !compact) ||
+    (assessment.quality_status === "strong_evidence" && (
+      compact || result.answer_kind === "no_answer" || !result.answer.trim() ||
+      !result.claims.some((claim) => claim.verification.status === "supported") ||
+      conflict || dimensions.relevance !== 1 || dimensions.faithfulness !== 1 ||
+      dimensions.traceability !== 1 || dimensions.coverage !== 1
+    ));
   const scoreLabel =
     assessment.score === null
       ? assessment.quality_status === "safe_refusal"
@@ -214,10 +263,9 @@ function RagQualityPanel({
         : "未评分"
       : `${assessment.score.toFixed(1)}/100`;
   const primaryMetrics = [
-    ["主张可追溯", formatQualityMetric(assessment.metrics.claim_traceability, "ratio")],
     ["引用完整", formatQualityMetric(assessment.metrics.citation_integrity, "ratio")],
     ["全文覆盖", formatQualityMetric(assessment.metrics.full_text_coverage, "ratio")],
-    ["问题覆盖", formatQualityMetric(assessment.metrics.mean_anchor_coverage, "ratio")],
+    ["检索锚点均值", formatQualityMetric(assessment.metrics.mean_anchor_coverage, "ratio")],
     ["检索均值", formatQualityMetric(assessment.metrics.mean_retrieval_score, "score")],
   ];
   const problemChecks = assessment.checks.filter(
@@ -236,14 +284,24 @@ function RagQualityPanel({
             <h3>证据链质量（不是答案正确率）</h3>
           </div>
         </div>
-        <div className="rag-quality-score" data-status={assessment.quality_status}>
-          <strong>{scoreLabel}</strong>
-          <span>证据链分 · {formatQualityStatus(assessment.quality_status)}</span>
-        </div>
+        {inconsistentVerdict ? (
+          <p className="rag-quality-disclaimer">总评与证据状态不符，已隐藏总分。请重新查询。</p>
+        ) : (
+          <div className="rag-quality-score" data-status={assessment.quality_status}>
+            <strong>{scoreLabel}</strong>
+            <span>证据链分 · {formatQualityStatus(assessment.quality_status)}</span>
+          </div>
+        )}
       </header>
 
+      {dimensionGrid}
+      <p className="rag-quality-disclaimer">
+        {dimensions.correctness === "unknown" ? "未使用参考答案，无法判定事实正确性。" : null}
+        {conflict ? "当前证据存在冲突，不能视为一致结论。" : null}
+        {dimensions.missing_aspects?.length ? `未覆盖：${dimensions.missing_aspects.join(" / ")}` : null}
+      </p>
       {!compact ? (
-        <div className="rag-quality-metrics">
+        <div className="rag-quality-metrics retrieval-metrics">
           {primaryMetrics.map(([label, value]) => (
             <div key={label}>
               <span>{label}</span>
@@ -253,13 +311,13 @@ function RagQualityPanel({
         </div>
       ) : null}
 
-      {assessment.score !== null && !compact ? (
+      {assessment.score !== null && !compact && !inconsistentVerdict ? (
         <div className="rag-quality-meter" aria-label={`evidence quality score ${assessment.score}`}>
           <span style={{ width: `${Math.max(0, Math.min(100, assessment.score))}%` }} />
         </div>
       ) : null}
 
-      {assessment.strengths.length ? (
+      {assessment.strengths.length && !inconsistentVerdict ? (
         <ul className="rag-quality-strengths">
           {assessment.strengths.map((item) => (
             <li key={item}>
@@ -272,7 +330,7 @@ function RagQualityPanel({
 
       {assessment.risk_flags.length ? (
         <div className="rag-quality-risks">
-          <strong>仍需人工核验</strong>
+          <strong>证据局限</strong>
           <ul>
             {assessment.risk_flags.map((item) => (
               <li key={item}>{item}</li>
@@ -304,13 +362,37 @@ function RagQualityPanel({
   );
 }
 
+function formatDimension(value: number | null | undefined) {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1
+    ? `${Math.round(value * 100)}%` : "未评估";
+}
+
+function markedQuote(text: string, ranges: ApiRagQuoteSpan[]) {
+  if (!ranges.length) return text;
+  // The API records Unicode code points, not JavaScript UTF-16 code units.
+  const points = Array.from(text);
+  const parts = [];
+  let cursor = 0;
+  for (const { start, end } of ranges.sort((a, b) => a.start - b.start)) {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end > points.length ||
+        start >= end || end <= cursor) continue;
+    parts.push(points.slice(cursor, start).join(""));
+    parts.push(<mark key={end}>{points.slice(Math.max(cursor, start), end).join("")}</mark>);
+    cursor = end;
+  }
+  parts.push(points.slice(cursor).join(""));
+  return parts;
+}
+
 function CitationEvidenceCard({
   citation,
   citationNumber,
+  ranges,
   isUsed,
 }: {
   citation: ApiRagSearchHit;
   citationNumber: number;
+  ranges: ApiRagQuoteSpan[];
   isUsed: boolean;
 }) {
   const pageLabel =
@@ -337,7 +419,7 @@ function CitationEvidenceCard({
         <span>{pageLabel}</span>
       </div>
       <h4>{citation.paper_title}</h4>
-      <p>{citation.text}</p>
+      <p>{markedQuote(citation.text, ranges)}</p>
       <details className="rag-match-details">
         <summary>为什么命中这段证据</summary>
         <p>
@@ -365,7 +447,7 @@ function CitationEvidenceCard({
             <dd>{citation.hybrid_score.toFixed(2)}</dd>
           </div>
           <div>
-            <dt>问题覆盖</dt>
+            <dt>检索锚点覆盖</dt>
             <dd>{Math.round((citation.anchor_coverage ?? 0) * 100)}%</dd>
           </div>
         </dl>

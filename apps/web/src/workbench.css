@@ -310,12 +310,16 @@
   background: var(--sf-surface-tint);
 }
 
-.rag-answer-body p, .rag-citation-buttons button, .rag-evidence-card > p {
+.rag-answer-body p, .rag-citation-buttons button, .rag-evidence-card > p, .memory-claim-list small {
   overflow-wrap: anywhere;
   max-width: 100%;
 }
 
 .rag-answer-body p { line-height: 1.85; font-size: 15px; max-width: 760px; }
+.rag-evidence-card mark { background: #ffe7af; color: inherit; }
+.rag-quality-metrics.retrieval-metrics { grid-template-columns: repeat(auto-fit, minmax(min(132px, 100%), 1fr)); }
+.memory-query-coverage article { overflow-wrap: anywhere; padding-top: 10px; }
+.memory-query-coverage summary { cursor: pointer; font-size: 13px; }
 
 @media (max-width: 1200px) {
   .workflow-header-meta > span:not(.api-chip) { display: none; }

@@ -4,6 +4,7 @@ import json
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from typing_extensions import TypedDict
 
 
 EvidenceLevel = Literal[
@@ -614,6 +615,20 @@ class RagClaimVerification(BaseModel):
         return self
 
 
+class RagQuoteSpan(BaseModel):
+    """Half-open Unicode code point offsets into the identified citation's text."""
+
+    citation_id: str
+    start: int = Field(ge=0)
+    end: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def nonempty(self) -> "RagQuoteSpan":
+        if self.end <= self.start:
+            raise ValueError("An evidence range must contain at least one character.")
+        return self
+
+
 class RagAnswerClaim(BaseModel):
     id: str
     statement: str
@@ -621,9 +636,11 @@ class RagAnswerClaim(BaseModel):
     confidence: Literal["low", "medium", "high"] = "low"
     evidence_level: EvidenceLevel = "metadata_only"
     verification: RagClaimVerification
+    quote_spans: list[RagQuoteSpan] = Field(default_factory=list)
 
 
 class RagCitationValidation(BaseModel):
+    conflicting_claim_ids: list[str] = Field(default_factory=list)
     available_citation_ids: list[str] = Field(default_factory=list)
     used_citation_ids: list[str] = Field(default_factory=list)
     rejected_citation_ids: list[str] = Field(default_factory=list)
@@ -638,6 +655,16 @@ class RagQualityCheck(BaseModel):
     remediation: str = ""
 
 
+class RagAnswerDimensions(BaseModel):
+    traceability: float | None
+    relevance: float | None
+    faithfulness: float | None
+    coverage: float | None
+    correctness: Literal["unknown", "correct", "incorrect"]
+    missing_aspects: list[str]
+    conflict: bool
+
+
 class RagQualityAssessment(BaseModel):
     evaluation_id: str
     quality_status: Literal[
@@ -648,6 +675,7 @@ class RagQualityAssessment(BaseModel):
     ]
     score: float | None = None
     metrics: dict[str, float | int] = Field(default_factory=dict)
+    dimensions: RagAnswerDimensions | None = None
     checks: list[RagQualityCheck] = Field(default_factory=list)
     strengths: list[str] = Field(default_factory=list)
     risk_flags: list[str] = Field(default_factory=list)
@@ -903,6 +931,27 @@ class ResearchMemoryClaim(BaseModel):
     evidence_refs: list[dict[str, str]] = Field(default_factory=list)
 
 
+class MemoryQueryCoverage(TypedDict, total=False):
+    """All fields optional so pre-coverage artifacts can still be loaded."""
+
+    memory_hit_count: int
+    raw_chunk_count: int
+    answer_status: Literal["complete", "partial", "blocked"]
+    anchor_terms: list[str]
+    matched_terms: list[str]
+    missing_terms: list[str]
+    scientific_query: str
+    answer_constraints: list[str]
+    requested_facets: list[str]
+    covered_facets: list[str]
+    missing_facets: list[str]
+    facet_status: Literal["covered", "partial", "uncovered", "not_requested"]
+    coverage: float
+    minimum_coverage: float
+    status: Literal["covered", "partial", "uncovered"]
+    retrieval_backend: str
+
+
 class ResearchMemoryQueryResponse(BaseModel):
     question: str
     top_k: int
@@ -915,7 +964,7 @@ class ResearchMemoryQueryResponse(BaseModel):
     answer_summary: str = ""
     claims: list[ResearchMemoryClaim] = Field(default_factory=list)
     unanswered_parts: list[str] = Field(default_factory=list)
-    query_coverage: dict[str, object] = Field(default_factory=dict)
+    query_coverage: MemoryQueryCoverage = Field(default_factory=dict)
     source_chunks: list[RagSearchHit] = Field(default_factory=list)
     artifact: Artifact
     warnings: list[str]

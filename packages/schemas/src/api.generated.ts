@@ -361,6 +361,24 @@ export interface components {
         };
         "workflow_steps"?: Array<components["schemas"]["WorkflowStepState"]>;
       };
+    "MemoryQueryCoverage": {
+        "memory_hit_count"?: number;
+        "raw_chunk_count"?: number;
+        "answer_status"?: "complete" | "partial" | "blocked";
+        "anchor_terms"?: Array<string>;
+        "matched_terms"?: Array<string>;
+        "missing_terms"?: Array<string>;
+        "scientific_query"?: string;
+        "answer_constraints"?: Array<string>;
+        "requested_facets"?: Array<string>;
+        "covered_facets"?: Array<string>;
+        "missing_facets"?: Array<string>;
+        "facet_status"?: "covered" | "partial" | "uncovered" | "not_requested";
+        "coverage"?: number;
+        "minimum_coverage"?: number;
+        "status"?: "covered" | "partial" | "uncovered";
+        "retrieval_backend"?: string;
+      };
     "ModelCallAuditRecord": {
         "provider": string;
         "model": string;
@@ -584,6 +602,16 @@ export interface components {
         "confidence"?: "low" | "medium" | "high";
         "evidence_level"?: "metadata_only" | "abstract_only" | "supplemental_text" | "full_text";
         "verification": components["schemas"]["RagClaimVerification"];
+        "quote_spans"?: Array<components["schemas"]["RagQuoteSpan"]>;
+      };
+    "RagAnswerDimensions": {
+        "traceability": number | null;
+        "relevance": number | null;
+        "faithfulness": number | null;
+        "coverage": number | null;
+        "correctness": "unknown" | "correct" | "incorrect";
+        "missing_aspects": Array<string>;
+        "conflict": boolean;
       };
     "RagAnswerRequest": {
         "query": string;
@@ -615,6 +643,7 @@ export interface components {
         "warnings"?: Array<string>;
       };
     "RagCitationValidation": {
+        "conflicting_claim_ids"?: Array<string>;
         "available_citation_ids"?: Array<string>;
         "used_citation_ids"?: Array<string>;
         "rejected_citation_ids"?: Array<string>;
@@ -673,6 +702,7 @@ export interface components {
         "metrics"?: {
           [key: string]: number;
         };
+        "dimensions"?: components["schemas"]["RagAnswerDimensions"] | null;
         "checks"?: Array<components["schemas"]["RagQualityCheck"]>;
         "strengths"?: Array<string>;
         "risk_flags"?: Array<string>;
@@ -686,6 +716,11 @@ export interface components {
         "status": "pass" | "warn" | "fail" | "not_applicable";
         "detail": string;
         "remediation"?: string;
+      };
+    "RagQuoteSpan": {
+        "citation_id": string;
+        "start": number;
+        "end": number;
       };
     "RagSearchHit": {
         "rank": number;
@@ -808,9 +843,7 @@ export interface components {
         "answer_summary"?: string;
         "claims"?: Array<components["schemas"]["ResearchMemoryClaim"]>;
         "unanswered_parts"?: Array<string>;
-        "query_coverage"?: {
-          [key: string]: unknown;
-        };
+        "query_coverage"?: components["schemas"]["MemoryQueryCoverage"];
         "source_chunks"?: Array<components["schemas"]["RagSearchHit"]>;
         "artifact": components["schemas"]["Artifact"];
         "warnings": Array<string>;

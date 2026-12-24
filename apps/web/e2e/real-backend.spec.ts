@@ -85,6 +85,26 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
 
   await page.goto("/#paper-memory");
   const ragQuestion = page.getByLabel("原文 RAG 问题");
+  await ragQuestion.fill("Set5 的 PSNR 是多少？");
+  await page.getByRole("button", { name: "检索原文并回答" }).click();
+  await expect(page.locator(".rag-answer-body")).toContainText("Set5 PSNR is 32.4 dB.");
+  await expect(page.locator(".rag-answer-body")).not.toContainText("graphics processor");
+  await expect(page.getByLabel("rag answer dimensions")).toContainText("事实正确性未知");
+  const excerpt = page.locator(".rag-evidence-card mark").filter({ hasText: "Set5 PSNR is 32.4 dB." });
+  await expect(excerpt.first()).toBeVisible();
+
+  await page.getByLabel("用户问题").fill("object hallucination baseline");
+  await page.getByRole("button", { name: "检索记忆并回答" }).click();
+  const memoryPanel = page.getByLabel("memory answer", { exact: true });
+  await expect(memoryPanel.getByLabel("memory synthesized claims")).toContainText("Baseline B");
+  await expect(memoryPanel).toContainText(/原文命中 [1-9]\d* 段/);
+  const counts = await memoryPanel.locator(".memory-stat-grid").innerText();
+  await page.reload();
+  await expect(memoryPanel.locator(".memory-stat-grid")).toHaveText(counts, { useInnerText: true });
+  await expect(memoryPanel.getByLabel("memory synthesized claims")).toContainText("Baseline B");
+  await expect(excerpt.first()).toHaveText("Set5 PSNR is 32.4 dB.");
+  await expect(page.getByLabel("rag answer dimensions")).toContainText("主张忠实性100%");
+
   await ragQuestion.fill("What is the orbital period of a planet in the Kepler-999 system?");
   await page.getByRole("button", { name: "检索原文并回答" }).click();
   await expect(page.getByRole("heading", { name: "当前原文索引无法可靠回答" })).toBeVisible();
@@ -115,6 +135,7 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
   expect(coreApiResponses.some((item) => item.path.includes("/literature/search") && item.status === 200)).toBe(true);
   expect(coreApiResponses.some((item) => item.path.includes("/full-text") && item.status === 200)).toBe(true);
   expect(coreApiResponses.some((item) => item.path.includes("/rag-answer") && item.status === 201)).toBe(true);
+  expect(coreApiResponses.some((item) => item.path.includes("/research-memory/query") && item.status < 300)).toBe(true);
   expect(coreApiResponses.some((item) => item.path.includes("/research-decisions") && item.status === 201)).toBe(true);
 });
 
@@ -138,6 +159,8 @@ function buildResearchPdf(): Buffer {
     ],
     [
       "Results",
+      "Set5 PSNR is 32.4 dB.",
+      "We implement all algorithms using a single graphics processor with no test-time augmentation.",
       "Grounded Method improves citation precision by 10% on Dataset A compared with Baseline B.",
       "Method X does not reduce hallucination rate on Dataset A.",
       "Limitations",

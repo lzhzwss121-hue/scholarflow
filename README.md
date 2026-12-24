@@ -179,6 +179,10 @@ ScholarFlow 提供两条互不覆盖的查询通道：
 
 ### RAG 评测证据边界
 
+回答采用完整原句并记录每个引用内的字符范围（Unicode 码点，左闭右开）。`quality_assessment.dimensions` 分开报告主张可追溯性、回答相关性、引文忠实性、问题覆盖和事实正确性。没有独立参考答案时，正确性是 `unknown`。检索命中但没有足够的回答依据时，保留候选引文和未答项，返回 `partial / no_answer`；这与没有可靠命中时的 `no_reliable_hit` 不同。
+
+Memory 的 `query_coverage` 区分记忆篇数、原文片段数、检索词覆盖及有直接证据的回答维度。判断是否答完看 `answer_status`，不能只看 `coverage` 或 `reliability_status`。旧记录缺少验证信息时，请重新查询以获得新评估。参见[阶段 01 实测和复现方法](docs/phase-01-evaluation.md)。
+
 `npm run eval:rag` 保留固定的 135-case 构造型 regression contract（105 个可回答问题、30 个应拒答问题）。该数据只检查检索、citation、拒答、矛盾和证据等级代码回归；即使指标为 `1.0`，也不代表真实论文问答准确率、科研结论真实或专家 gold 表现。
 
 离线报告将以下证据层级完全分栏：

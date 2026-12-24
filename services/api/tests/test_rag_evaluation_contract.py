@@ -38,6 +38,7 @@ def answer_fixture(
             {
                 "citation_id": citation_id,
                 "paper_id": "paper_eval",
+                "text": "The paper reports an improvement.",
                 "evidence_level": evidence_level,
                 "evidence_verified": evidence_level == "full_text",
                 "hybrid_score": 0.52,
@@ -58,6 +59,53 @@ def answer_fixture(
 
 
 class RagEvaluationContractTest(unittest.TestCase):
+    def test_wrong_range_and_ambiguous_id_are_not_traceable_support(self) -> None:
+        for cause in ("span", "duplicate", "verification_id", "unanswered"):
+            with self.subTest(cause=cause):
+                answer = answer_fixture()
+                claim, source = answer["claims"][0], answer["citations"][0]
+                if cause == "span":
+                    claim["quote_spans"] = [{
+                        "citation_id": source["citation_id"], "start": 1, "end": len(source["text"]),
+                    }]
+                elif cause == "duplicate":
+                    answer["citations"].append({**source, "text": "Different content."})
+                elif cause == "verification_id":
+                    claim["verification"]["citation_ids"] = ["invented"]
+                else:
+                    answer["unanswered_parts"] = ["Which comparison?"]
+                assessment = assess_rag_answer(answer, evaluation_id="check", evaluated_at="now")
+                self.assertNotEqual(assessment["quality_status"], "strong_evidence")
+                if cause == "duplicate":
+                    self.assertEqual(assessment["dimensions"]["traceability"], 0)
+                if cause != "unanswered":
+                    self.assertEqual(assessment["dimensions"]["faithfulness"], 0)
+
+    def test_answer_dimensions_are_not_chunk_scores(self) -> None:
+        for statement, answer_text, relevance, faithfulness in [
+            ("We use one GPU.", "We use one GPU.", 0, 1),
+            ("Set5 PSNR is 45 dB.", "Set5 PSNR is 45 dB.", 1, 0),
+            ("Set5 PSNR is 32.4 dB.", "We use one GPU.", 0, 0),
+        ]:
+            with self.subTest(statement=statement, answer=answer_text):
+                answer = answer_fixture(anchor_coverage=1.0)
+                answer["question"] = "Set5 的 PSNR 是多少？"
+                answer["claims"][0]["statement"] = statement
+                answer["answer"] = answer_text
+                answer["citations"][0]["text"] = "Set5 PSNR is 32.4 dB. We use one GPU."
+                result = assess_rag_answer(answer, evaluation_id="test", evaluated_at="now")
+                self.assertNotEqual(result["quality_status"], "strong_evidence")
+                self.assertEqual(result["dimensions"]["relevance"], relevance)
+                self.assertEqual(result["dimensions"]["faithfulness"], faithfulness)
+                self.assertEqual(result["dimensions"]["correctness"], "unknown")
+
+    def test_missing_quote_text_is_not_faithfulness(self) -> None:
+        answer = answer_fixture()
+        del answer["citations"][0]["text"]
+        result = assess_rag_answer(answer, evaluation_id="test", evaluated_at="now")
+        self.assertNotEqual(result["quality_status"], "strong_evidence")
+        self.assertEqual(result["dimensions"]["faithfulness"], 0)
+
     def test_full_text_traceable_answer_scores_strong_but_requires_human_review(self) -> None:
         assessment = assess_rag_answer(
             answer_fixture(),
@@ -117,6 +165,9 @@ class RagEvaluationContractTest(unittest.TestCase):
 
         self.assertEqual(assessment["quality_status"], "safe_refusal")
         self.assertIsNone(assessment["score"])
+        for dimension in ("traceability", "relevance", "faithfulness", "coverage"):
+            self.assertIsNone(assessment["dimensions"][dimension])
+        self.assertEqual(assessment["dimensions"]["correctness"], "unknown")
         self.assertFalse(assessment["human_review_required"])
         boundary = next(
             item

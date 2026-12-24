@@ -708,6 +708,9 @@ function hydrateResearchMemory(items: ApiArtifact[]): ApiResearchMemoryQueryResp
     answer: asString(payload.answer),
     answer_summary: asString(payload.answer_summary),
     claims: normalizeMemoryClaims(payload.claims),
+    source_chunks: Array.isArray(payload.source_chunks)
+      ? normalizeRagCitations(payload.source_chunks, artifact.artifact.project_id)
+      : undefined,
     unanswered_parts: asStringArray(payload.unanswered_parts),
     hits,
     direction_memory: isRecord(payload.direction_memory)
@@ -731,22 +734,45 @@ function hydrateRagAnswer(items: ApiArtifact[]): ApiRagAnswerResponse | null {
   const payload = artifact.payload;
   const status = asString(payload.status);
   const answerKind = asString(payload.answer_kind);
+  const citations = normalizeRagCitations(payload.citations, artifact.artifact.project_id);
+  const validation = isRecord(payload.citation_validation) ? payload.citation_validation : {};
+  const usableIds = new Set(citations.map((citation) => citation.citation_id));
+  const claims = normalizeRagAnswerClaims(payload.claims, asString(payload.schema_version), citations);
+  const savedSupportCount = Array.isArray(payload.claims)
+    ? payload.claims.filter((claim) => isRecord(claim) && isRecord(claim.verification) && claim.verification.status === "supported").length
+    : 0;
+  const supportLost = claims.filter((claim) => claim.verification.status === "supported").length < savedSupportCount;
+  const supportedIds = new Set(
+    claims.filter((claim) => claim.verification.status === "supported").flatMap((claim) => claim.citation_ids),
+  );
+  const invalidAnswer = supportLost || (Boolean(asString(payload.answer)) && !supportedIds.size);
   return {
     ...(payload as unknown as ApiRagAnswerResponse),
     question: asString(payload.question),
     status:
-      status === "complete" || status === "no_reliable_hit" || status === "failed"
+      !invalidAnswer && (status === "complete" || status === "no_reliable_hit" || status === "failed")
         ? status
         : "partial",
     answer_kind:
-      answerKind === "grounded_synthesis" || answerKind === "extractive_evidence"
+      !invalidAnswer && (answerKind === "grounded_synthesis" || answerKind === "extractive_evidence")
         ? answerKind
         : "no_answer",
-    answer: asString(payload.answer),
-    claims: normalizeRagAnswerClaims(payload.claims, asString(payload.schema_version)),
-    unanswered_parts: asStringArray(payload.unanswered_parts),
+    answer: invalidAnswer ? "" : asString(payload.answer),
+    claims,
+    // A damaged citation binding also invalidates aggregate scores computed from it.
+    ...(supportLost ? { quality_assessment: null } : {}),
+    unanswered_parts: invalidAnswer
+      ? [...asStringArray(payload.unanswered_parts), "历史回答无法恢复全部引用绑定，请重新检索。"]
+      : asStringArray(payload.unanswered_parts),
     limitations: asStringArray(payload.limitations),
-    citations: normalizeRagCitations(payload.citations, artifact.artifact.project_id),
+    citations,
+    citation_validation: {
+      conflicting_claim_ids: asStringArray(validation.conflicting_claim_ids),
+      available_citation_ids: asStringArray(validation.available_citation_ids).filter((id) => usableIds.has(id)),
+      used_citation_ids: invalidAnswer ? [] : asStringArray(validation.used_citation_ids).filter((id) => supportedIds.has(id)),
+      rejected_citation_ids: asStringArray(validation.rejected_citation_ids),
+      rejected_claim_count: asNumber(validation.rejected_claim_count),
+    },
     artifact: artifact.artifact,
     warnings: asStringArray(payload.warnings),
   };
@@ -755,16 +781,31 @@ function hydrateRagAnswer(items: ApiArtifact[]): ApiRagAnswerResponse | null {
 function normalizeRagAnswerClaims(
   value: unknown,
   schemaVersion: string,
+  citations: ApiRagAnswerResponse["citations"],
 ): ApiRagAnswerResponse["claims"] {
   if (!Array.isArray(value)) {
     return [];
   }
+  const sources = new Map(citations.map((citation) => [citation.citation_id, Array.from(citation.text)]));
   return value.flatMap((item) => {
     if (!isRecord(item)) {
       return [];
     }
     const citationIds = asStringArray(item.citation_ids);
+    const statement = asString(item.statement).trim().replace(/\s+/g, " ");
+    const quoteSpans = Array.isArray(item.quote_spans) ? item.quote_spans.flatMap((range) => {
+      if (!isRecord(range)) return [];
+      const { citation_id, start, end } = range;
+      if (typeof citation_id !== "string" || !citationIds.includes(citation_id)) return [];
+      const points = sources.get(citation_id);
+      if (!points || typeof start !== "number" || typeof end !== "number" ||
+          !Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= end || end > points.length) return [];
+      const quote = points.slice(start, end).join("").trim().replace(/\s+/g, " ");
+      if (!statement || quote !== statement) return [];
+      return [{ citation_id, start, end }];
+    }) : [];
     const rawVerification = isRecord(item.verification) ? item.verification : null;
+    const verifiedIds = asStringArray(rawVerification?.citation_ids);
     const rawStatus = asString(rawVerification?.status);
     const rawMethod = asString(rawVerification?.method);
     const validMethod =
@@ -783,12 +824,15 @@ function normalizeRagAnswerClaims(
         asString(rawVerification?.prompt_version),
       );
     const supportMethodReliable =
-      validMethod === "exact_quote" || validMethod === "model_checked" || validMethod === "human";
+      (validMethod === "exact_quote" && citationIds.every((id) => quoteSpans.some((span) => span.citation_id === id))) ||
+      validMethod === "model_checked" || validMethod === "human";
     const currentVerificationSchema = schemaVersion === "rag_answer.v3";
     const status =
       rawStatus === "contradicted" || rawStatus === "insufficient" || rawStatus === "not_checked"
         ? rawStatus
         : rawStatus === "supported" &&
+            citationIds.length > 0 && verifiedIds.length === citationIds.length &&
+            citationIds.every((id) => sources.has(id) && verifiedIds.includes(id)) &&
             supportMethodReliable &&
             modelMetadataComplete &&
             currentVerificationSchema
@@ -798,12 +842,13 @@ function normalizeRagAnswerClaims(
     if (!rawVerification) {
       reasons.push("旧 Artifact 缺少结构化验证结果；已保守降级为仅通过引用格式检查。");
     } else if (rawStatus === "supported" && status !== "supported") {
-      reasons.push("旧验证缺少当前 Schema 或可靠方法/模型溯源，不能恢复为原文支持。");
+      reasons.splice(0, reasons.length, "旧记录缺少有效的原文范围、引用或验证溯源，无法恢复为原文支持。");
     }
     return [{
       id: asString(item.id),
       statement: asString(item.statement),
       citation_ids: citationIds,
+      quote_spans: quoteSpans,
       confidence:
         item.confidence === "high" || item.confidence === "medium" ? item.confidence : "low",
       evidence_level: normalizeEvidenceLevel(
@@ -813,9 +858,7 @@ function normalizeRagAnswerClaims(
         status,
         method: validMethod,
         reasons: [...new Set(reasons)],
-        citation_ids: asStringArray(rawVerification?.citation_ids).length
-          ? asStringArray(rawVerification?.citation_ids)
-          : citationIds,
+        citation_ids: verifiedIds,
         provider: asString(rawVerification?.provider),
         model: asString(rawVerification?.model),
         prompt_version: asString(rawVerification?.prompt_version),
@@ -831,8 +874,18 @@ function normalizeRagCitations(
   if (!Array.isArray(value)) {
     return [];
   }
+  const counts = new Map<string, number>();
+  for (const item of value) {
+    if (isRecord(item) && typeof item.citation_id === "string") {
+      counts.set(item.citation_id, (counts.get(item.citation_id) ?? 0) + 1);
+    }
+  }
   return value.flatMap((item) => {
-    if (!isRecord(item)) {
+    if (!isRecord(item) || typeof item.citation_id !== "string" || !item.citation_id.trim() ||
+        counts.get(item.citation_id) !== 1 || typeof item.paper_id !== "string" || !item.paper_id ||
+        !item.citation_id.startsWith(item.paper_id + ":") ||
+        typeof item.text !== "string" || !item.text.trim() ||
+        (item.project_id && item.project_id !== projectId)) {
       return [];
     }
     return [{

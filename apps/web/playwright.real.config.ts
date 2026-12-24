@@ -15,6 +15,8 @@ const sharedEnv = {
   SCHOLARFLOW_DB_PATH: databasePath,
   SCHOLARFLOW_FIXTURE_PORT: "18765",
   SCHOLARFLOW_MODEL_PROVIDER: "local",
+  SCHOLARFLOW_RAG_EMBEDDING_PROVIDER: "local",
+  SCHOLARFLOW_RAG_GENERATION_PROVIDER: "local",
 };
 
 export default defineConfig({
