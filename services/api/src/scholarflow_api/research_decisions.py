@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from scholarflow_api.full_text import normalize_persisted_evidence_qualification
+from scholarflow_api.paper_card import build_evidence_segments, extract_own_limitation_signal, is_prior_work_sentence
 from scholarflow_api.text_utils import extract_terms, score_term_overlap
 
 
@@ -551,24 +552,42 @@ def collect_grounded_gap_evidence(
         limitation_evidence = (
             signal_evidence.get("limitation") if isinstance(signal_evidence.get("limitation"), dict) else None
         )
-        source_snippet = normalize_limitation_evidence(limitation_evidence)
+        # A failed structured binding must never be rescued by a similar line
+        # from a generated critique or from another paper.
+        source_snippet = (
+            normalize_limitation_evidence(limitation_evidence, paper_id=normalize_space(paper.get("id")))
+            if "limitation" in signal_evidence
+            else find_legacy_limitation_snippet(card, limitation)
+        )
         if source_snippet is None:
-            source_snippet = find_legacy_limitation_snippet(card, limitation)
-        if source_snippet is None:
+            continue
+        quote = normalize_space(source_snippet.get("text", ""))
+        if quote != normalize_space(re.sub(r"^(本论文自身局限|原文限制信号)\s*[:：]\s*", "", limitation)):
+            continue
+        source = source_snippet["source"]
+        verified_pdf = source == "pdf.full_text" and qualification.level == "full_text" and qualification.verified
+        page = normalize_space(source_snippet.get("page"))
+        if source == "metadata.abstract":
+            # A real sentence may be about earlier work, not the current paper.
+            segments = build_evidence_segments("", normalize_space(paper.get("abstract")), "")
+            _, own = extract_own_limitation_signal(segments)
+            if page or not own or own.quote != quote or source_snippet.get("section") not in (None, "", "abstract"):
+                continue
+        elif is_prior_work_sentence(quote) or (
+            page and (not re.fullmatch(r"[1-9][0-9]{0,8}", page) or (verified_pdf and int(page) > qualification.page_count))
+        ):
             continue
         item = {
             "paper_id": normalize_space(paper.get("id", "")),
             "title": normalize_space(paper.get("title", "")) or "Untitled paper",
             "snippet_id": normalize_space(source_snippet.get("id", "")) or "source_snippet",
-            "source": normalize_space(source_snippet.get("source", "")),
-            "snippet": normalize_space(source_snippet.get("text", ""))[:280],
+            "source": source,
+            "snippet": quote,
             "limitation": limitation,
             "section": normalize_space(source_snippet.get("section", "")),
-            "page": normalize_space(source_snippet.get("page", "")),
-            "evidence_level": qualification.level,
-            "verified_full_text": (
-                qualification.level == "full_text" and qualification.verified
-            ),
+            "page": page,
+            "evidence_level": "abstract_only" if source == "metadata.abstract" else qualification.level,
+            "verified_full_text": verified_pdf,
         }
         item["signature"] = build_gap_evidence_signature(item, signals)
         item["specific"] = gap_signature_is_specific(item["signature"])
@@ -883,15 +902,31 @@ def format_grounded_gap_evidence(item: dict[str, Any]) -> str:
     )
 
 
-def normalize_limitation_evidence(value: dict[str, Any] | None) -> dict[str, Any] | None:
+def normalize_limitation_evidence(
+    value: dict[str, Any] | None, *, paper_id: str = "",
+) -> dict[str, Any] | None:
     if not value:
+        return None
+    if value.get("paper_id") and value["paper_id"] != paper_id:
+        return None
+    if value.get("field", "limitation") != "limitation" or value.get("availability") in {"missing", "invalid"}:
         return None
     source = normalize_space(value.get("source", ""))
     quote = normalize_space(value.get("quote", ""))
     validation_errors = value.get("validation_errors")
     if source not in {"metadata.abstract", "pdf.full_text"} or not quote:
         return None
-    if isinstance(validation_errors, list) and validation_errors:
+    if validation_errors:
+        return None
+    refs = value.get("evidence_refs")
+    if refs and not isinstance(refs, list):
+        return None
+    if refs and not any(
+        isinstance(ref, dict) and not ref.get("validation_errors")
+        and (not ref.get("paper_id") or ref["paper_id"] == paper_id)
+        and all(value.get(k) == ref.get(k) for k in ("source", "section", "page", "quote"))
+        for ref in refs
+    ):
         return None
     page = value.get("page")
     section = normalize_space(value.get("section", ""))
@@ -918,10 +953,7 @@ def find_legacy_limitation_snippet(card: dict[str, Any], limitation: str) -> dic
         text = normalize_space(snippet.get("text", ""))
         if snippet.get("source") not in {"metadata.abstract", "pdf.full_text"} or not text:
             continue
-        if limitation_text and (
-            limitation_text.lower() in text.lower()
-            or text.lower() in limitation_text.lower()
-        ):
+        if limitation_text and limitation_text == text:
             return snippet
     return None
 

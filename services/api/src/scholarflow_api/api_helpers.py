@@ -6,6 +6,7 @@ import re
 
 from fastapi import HTTPException
 
+from scholarflow_api.abstract_translation import restore_abstract_presentation
 from scholarflow_api.agent_core import ToolContext
 from scholarflow_api.database import get_connection, new_id, row_to_dict
 from scholarflow_api.full_text import normalize_persisted_evidence_qualification
@@ -138,6 +139,10 @@ def enrich_paper_card_row(row: dict) -> dict:
     payload = parse_json_object(row.pop("artifact_content_json", "") or "")
     card_payload = payload.get("card") if isinstance(payload.get("card"), dict) else payload
     paper_payload = payload.get("paper") if isinstance(payload.get("paper"), dict) else {}
+    row["abstract_presentation"] = restore_abstract_presentation(
+        card_payload.get("abstract_presentation"), paper_payload,
+        paper_id=row.get("paper_id") or None, stored_abstract=row.get("paper_abstract"),
+    )
     signals = card_payload.get("signals") if isinstance(card_payload.get("signals"), dict) else payload.get("signals")
     sections = card_payload.get("sections") if isinstance(card_payload.get("sections"), list) else payload.get("sections")
     if isinstance(signals, dict):

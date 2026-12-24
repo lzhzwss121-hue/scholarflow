@@ -6,6 +6,7 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from scholarflow_api.abstract_translation import restore_abstract_presentation
 from scholarflow_api.literature import build_query_intent
 from scholarflow_api.rag_retrieval import (
     matched_retrieval_anchors,
@@ -376,6 +377,7 @@ def build_memory_payload_from_reading(
         round_index=round_index,
         paper=paper,
         abstract_translation=reading.abstract_translation,
+        abstract_presentation=getattr(getattr(reading, "card", reading), "abstract_presentation", None),
         sections=sections,
         weakest_assumption=weakest_assumption,
         minimal_reproduction=minimal_reproduction,
@@ -403,8 +405,17 @@ def build_memory_payload(
     self_read_priority: bool,
     now: str,
     research_sight: dict[str, Any] | None = None,
+    abstract_presentation: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     research_sight = research_sight or {}
+    # Legacy records put English excerpts in abstract_translation. Keep a
+    # translation only as a search aid bound to the original metadata record.
+    view = restore_abstract_presentation(
+        abstract_presentation, paper, paper_id=paper.get("id") or None,
+        stored_abstract=paper.get("abstract"),
+    )
+    if not view or view["status"] != "translated_zh" or view["text"] != abstract_translation:
+        abstract_translation = ""
     memory_text = build_memory_text(
         paper,
         abstract_translation,
@@ -1487,6 +1498,7 @@ def backfill_project_research_memory(connection, project_id: str, now: str) -> i
             round_index=round_index,
             paper=paper,
             abstract_translation=payload.get("abstract_translation", ""),
+            abstract_presentation=payload.get("abstract_presentation") or card.get("abstract_presentation"),
             sections=payload.get("sections") or card.get("sections", []),
             weakest_assumption=payload.get("weakest_assumption") or card.get("weakest_assumption", ""),
             minimal_reproduction=payload.get("minimal_reproduction") or card.get("minimal_reproduction", ""),

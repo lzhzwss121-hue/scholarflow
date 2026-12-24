@@ -195,9 +195,24 @@ class PaperCardSection(BaseModel):
     id: str
     title: str
     content: str
+    kind: Literal["author_report", "prior_work", "inference", "proposal", "unknown"] = "unknown"
+    evidence_fields: list[str] = Field(default_factory=list)
+
+
+class AbstractPresentation(BaseModel):
+    status: Literal["original_zh", "original_en", "original_other", "translated_zh", "unavailable"]
+    original: str
+    text: str
+    note: str
+    provider: str
+    model: str
+    source: str
+    source_id: str
+    external_data_sent: bool = False
 
 
 class SignalEvidenceRef(BaseModel):
+    paper_id: str = ""
     canonical_value: str = ""
     raw_value: str = ""
     source: str = ""
@@ -209,6 +224,7 @@ class SignalEvidenceRef(BaseModel):
 
 
 class SignalEvidence(BaseModel):
+    paper_id: str = ""
     field: str = ""
     canonical_value: str = ""
     raw_value: str = ""
@@ -365,6 +381,7 @@ class ResearchSight(BaseModel):
 
 
 class PaperCard(BaseModel):
+    abstract_presentation: AbstractPresentation | None = None
     id: str
     project_id: str
     paper_id: str | None
@@ -745,6 +762,7 @@ class DirectionScope(BaseModel):
 
 
 class DirectionPaperReading(BaseModel):
+    abstract_presentation: AbstractPresentation | None = None
     paper: Paper
     abstract_translation: str
     evidence_level: EvidenceLevel = "metadata_only"

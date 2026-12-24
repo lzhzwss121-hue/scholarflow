@@ -5,6 +5,7 @@ import json
 from fastapi import APIRouter, Body, HTTPException
 
 from scholarflow_api import __version__
+from scholarflow_api.abstract_translation import build_abstract_presentation
 from scholarflow_api.api_helpers import (
     build_paper_card_source,
     ensure_active_session,
@@ -181,6 +182,7 @@ def paper_card_from_row(row: dict) -> PaperCard:
         artifact_id=row.get("artifact_id") or None,
         source_artifact_title=artifact_title,
         card_source=card_source,
+        abstract_presentation=row.get("abstract_presentation"),
         evidence_level=str(row.get("evidence_level") or "metadata_only"),
         evidence_qualification=evidence_qualification,
         full_text=full_text,
@@ -216,11 +218,14 @@ def persist_project_paper_card(
     payload: PaperCardCreateRequest,
     full_text: FullTextResult,
 ) -> PaperCardResponse:
+    # Translation is opt-in and must not hold the SQLite writer during I/O.
+    with get_connection() as connection:
+        paper = build_paper_card_source(connection, project_id, payload)
+    presentation = build_abstract_presentation(paper)
     now = utc_now()
     with get_connection() as connection:
         project = fetch_project_dict(connection, project_id)
         session_id = ensure_active_session(connection, project, now)
-        paper = build_paper_card_source(connection, project_id, payload)
         qualification = full_text.evidence_qualification(
             has_abstract=bool(str(paper.get("abstract") or "").strip()),
         )
@@ -235,6 +240,7 @@ def persist_project_paper_card(
             paper,
             card_text,
             evidence_qualification=qualification,
+            abstract_presentation=presentation,
         )
         provenance = full_text.to_provenance(qualification)
         artifact = insert_artifact_row(
@@ -305,6 +311,7 @@ def persist_project_paper_card(
             artifact_id=artifact["id"],
             source_artifact_title=artifact["title"],
             card_source="paper_table" if payload.paper_id else "manual_unbound",
+            abstract_presentation=card.abstract_presentation,
             evidence_level=card.evidence_level,
             evidence_qualification=card.evidence_qualification,
             full_text=provenance,

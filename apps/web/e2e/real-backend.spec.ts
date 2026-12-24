@@ -74,6 +74,19 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
   ).toBeVisible();
   await expect(page.getByText("12/12 已生成", { exact: true })).toBeVisible();
 
+  const abstract = page.getByLabel("paper abstract", { exact: true });
+  await expect(abstract).toContainText("英文原文");
+  await expect(abstract).toContainText("未翻译");
+  await expect(abstract).toContainText("does not turn correlation into causation");
+  await page.locator(".paper-reader-toc-item").nth(5).click();
+  const math = page.locator("#paper-reader-section-6");
+  await expect(math).toContainText("未定位到可核验公式");
+  await expect(math).not.toContainText("多智能体");
+  const sources = math.getByLabel("section sources", { exact: true });
+  await sources.locator("summary").click();
+  await expect(sources).toContainText("pdf.full_text · method · p.2");
+  await expect(sources).toContainText("We introduce a novel loss function and prove a new theorem about reconstruction error.");
+
   await page.reload();
   await expect(
     page.locator(".reader-title-row").getByText(literaturePayload.papers[0].title, { exact: false }),
@@ -82,6 +95,10 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
     page.getByLabel("paper card evidence summary").getByText("已验证 PDF 全文", { exact: true }).first(),
   ).toBeVisible();
   await expect(page.getByText("12/12 已生成", { exact: true })).toBeVisible();
+  await expect(abstract).toContainText("英文原文");
+  await expect(math).toContainText("未定位到可核验公式");
+  await sources.locator("summary").click();
+  await expect(sources).toContainText("pdf.full_text · method · p.2");
 
   await page.goto("/#paper-memory");
   const ragQuestion = page.getByLabel("原文 RAG 问题");
@@ -152,6 +169,8 @@ function buildResearchPdf(): Buffer {
     [
       "Method",
       "Grounded Method aligns visual objects with directly locatable evidence before answering.",
+      "To reproduce our workflow, run convolution on the input.",
+      "We introduce a novel loss function and prove a new theorem about reconstruction error.",
       "Experiments",
       "We evaluate Dataset A with Baseline B, citation precision, hallucination rate, and three random seeds.",
       "Ten percent is reported as a relative percentage and not as ten percentage points.",

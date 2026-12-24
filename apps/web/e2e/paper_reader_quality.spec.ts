@@ -427,6 +427,130 @@ test("12-section reader uses a table of contents and one readable section instea
   await expect(board.locator(".paper-reader-section-empty")).toContainText("待补证据与核验清单");
 });
 
+test("legacy direction summaries and unbound translations are never presented as translations", async ({ page }) => {
+  const badTranslation = {
+    ...directionPayload.papers[0],
+    abstract_presentation: {
+      status: "translated_zh", original: paper.abstract, text: "错误地引用了另一篇论文。",
+      note: "", provider: "deepseek", model: "local-fixture", source: "metadata.abstract",
+      source_id: "another-paper:abstract", external_data_sent: true,
+    },
+  };
+  const saved = { ...artifact };
+  await mockReaderProject(page, [saved]);
+  await page.goto(`/#paper-reader/${paper.id}?from=direction-review`);
+  const panel = page.getByLabel("paper abstract", { exact: true });
+  await expect(panel).toContainText("英文原文");
+  await expect(panel).toContainText("未翻译");
+  await expect(panel).toContainText(paper.abstract);
+  await expect(panel).not.toContainText(directionPayload.papers[0].abstract_translation);
+  saved.content_json = JSON.stringify({ ...directionPayload, papers: [badTranslation] });
+  await page.reload();
+  await expect(panel).toContainText("英文原文");
+  await expect(panel).not.toContainText("错误地引用了另一篇论文");
+});
+
+test("Chinese source text remains available in full and unavailable abstracts do not fall back to notes", async ({ page }) => {
+  const text = "本文评估视觉问答答案是否忠实于视觉证据。".repeat(44) + "最终一项独立限制。";
+  const source = { ...directionPayload.papers[0], paper: { ...paper, abstract: text } };
+  const saved = { ...artifact, content_json: JSON.stringify({ ...directionPayload, papers: [source] }) };
+  await mockReaderProject(page, [saved]);
+  await page.goto(`/#paper-reader/${paper.id}?from=direction-review`);
+  const panel = page.getByLabel("paper abstract", { exact: true });
+  await expect(panel).toContainText("中文原文");
+  await expect(panel).not.toContainText("中文译文");
+  await panel.locator("summary").click();
+  await expect(panel.getByText(text, { exact: true })).toBeVisible();
+  source.paper.abstract = "";
+  saved.content_json = JSON.stringify({ ...directionPayload, papers: [source] });
+  await page.reload();
+  await expect(panel).toContainText("摘要不可用");
+  await expect(panel).not.toContainText(source.abstract_translation);
+  await expect(panel).not.toContainText(paper.relation);
+});
+
+test("verified translation shows both the model and original, including restored direction readings", async ({ page }) => {
+  const reading = {
+    ...directionPayload.papers[0],
+    abstract_presentation: {
+      status: "translated_zh", original: paper.abstract, text: "本文评估视觉问答答案是否忠实于视觉证据。",
+      note: "翻译结果仅辅助阅读。", provider: "openrouter", model: "fixture-translator", source: "metadata.abstract",
+      source_id: `${paper.id}:abstract`, external_data_sent: true,
+    },
+  };
+  const saved = { ...artifact, content_json: JSON.stringify({ ...directionPayload, papers: [reading] }) };
+  await mockReaderProject(page, [saved]);
+  for (const url of ["/#paper-reader", `/#paper-reader/${paper.id}?from=direction-review`]) {
+    await page.goto(url);
+    const panel = page.getByLabel("paper abstract", { exact: true });
+    await expect(panel).toContainText("中文译文");
+    await expect(panel).toContainText(reading.abstract_presentation.text);
+    await expect(panel).toContainText("fixture-translator");
+    await panel.locator("summary").click();
+    await expect(panel.getByText(paper.abstract, { exact: true })).toBeVisible();
+  }
+});
+
+test("both readers retain section 6 and expose only bound sources on mobile after reload", async ({ page }) => {
+  const full = fullTextCardArtifact("artifact_math", "2026-07-13T02:00:00+00:00");
+  const payload = JSON.parse(full.content_json);
+  const quote = "We introduce a novel loss function and prove a new theorem about reconstruction error.";
+  payload.card.sections[5] = {
+    ...sections[5], content: "作者报告：" + quote + "\n未定位到可核验公式。\n" + "long_token".repeat(170),
+    kind: "author_report", evidence_fields: ["math", "invalid_math", "foreign_math"],
+  };
+  payload.card.sections[6] = {
+    ...sections[6], content: "建议对数据集协议进行敏感性检验。", kind: "proposal", evidence_fields: ["dataset"],
+  };
+  payload.card.signals.signal_evidence.math = {
+    ...payload.card.signals.signal_evidence.method, field: "math", quote,
+    evidence_refs: [{ ...payload.card.signals.signal_evidence.method, quote }],
+  };
+  payload.card.signals.signal_evidence.invalid_math = {
+    ...payload.card.signals.signal_evidence.method, field: "invalid_math", quote: "Unauthenticated theorem.",
+    validation_errors: ["bad quote"], availability: "invalid",
+  };
+  payload.card.signals.signal_evidence.foreign_math = {
+    ...payload.card.signals.signal_evidence.math, field: "foreign_math",
+    evidence_refs: [{ ...payload.card.signals.signal_evidence.method, paper_id: "another-paper", quote: "Foreign theorem." }],
+  };
+  payload.card.abstract_presentation = {
+    status: "original_en", original: paper.abstract, text: paper.abstract, note: "翻译校验失败，显示英文原文。",
+    provider: "deepseek", model: "fixture", source: "metadata.abstract",
+    source_id: `${paper.id}:abstract`, external_data_sent: true,
+  };
+  full.content_json = JSON.stringify(payload);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockReaderProject(page, [artifact, full]);
+  for (const url of ["/#paper-reader", `/#paper-reader/${paper.id}?from=direction-review`]) {
+    await page.goto(url);
+    const panel = page.getByLabel("paper abstract", { exact: true });
+    await expect(panel).toContainText("翻译校验失败");
+    await expect(panel).toContainText("英文原文");
+    await expect(panel).toContainText("已发送");
+    await page.locator(".paper-reader-toc-item").nth(5).click();
+    await page.reload();
+    const section = page.locator("article.paper-reader-section");
+    await expect(section).toContainText("未定位到可核验公式");
+    const sources = section.getByLabel("section sources", { exact: true });
+    await sources.locator("summary").click();
+    await expect(sources.getByText(quote, { exact: true })).toBeVisible();
+    await expect(sources).toContainText("pdf.full_text · method · p.4");
+    await expect(sources).not.toContainText("Unauthenticated theorem.");
+    await expect(sources).not.toContainText("Foreign theorem.");
+    expect(await section.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBeTruthy();
+    await section.getByRole("button", { name: "下一节" }).click();
+    await expect(section).toContainText("建议实验");
+    await expect(section).not.toContainText(quote);
+    await page.locator(".paper-reader-toc-item").nth(11).click();
+    await expect(section).toContainText("本段暂无可定位内容");
+    await expect(page.locator(".paper-reader-toc-item").nth(11).locator("svg")).toHaveCount(0);
+    const filled = payload.card.sections.filter((item: { content: string }) => item.content.trim()).length;
+    await expect(page.getByText(`目录含 12 节，${filled} 节有内容`)).toBeVisible();
+  }
+});
+
 test("full-text paper detail exposes signal source section and page", async ({ page }) => {
   const fullTextArtifact = fullTextCardArtifact("artifact_e2e_located_signals", "2026-07-10T01:00:00+00:00");
   await mockReaderProject(page, [artifact, fullTextArtifact]);
@@ -675,6 +799,7 @@ test("legacy full-text artifact without qualification is conservatively downgrad
   await expect(page.getByRole("heading", { name: "摘要级阅读 · Paper Card" })).toBeVisible();
   await expect(page.getByText("摘要级证据", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("已验证 PDF 全文", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("paper-research-decision-brief").getByText("全文", { exact: true })).toHaveCount(0);
 });
 
 test("supplemental text is visibly distinguished from verified PDF evidence", async ({ page }) => {
@@ -710,6 +835,7 @@ test("supplemental text is visibly distinguished from verified PDF evidence", as
   await expect(page.getByRole("heading", { name: "补充文本辅助阅读 · Paper Card" })).toBeVisible();
   await expect(page.getByText("用户补充文本，未通过 PDF 验证", { exact: true }).first()).toBeVisible();
   await expect(page.getByText("已验证 PDF 全文", { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId("paper-research-decision-brief").getByText("全文", { exact: true })).toHaveCount(0);
   await expect(
     page.locator('.workflow-step[data-status="partial"]', { hasText: "Deep Paper Card" }),
   ).toBeVisible();

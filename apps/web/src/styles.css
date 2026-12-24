@@ -9312,6 +9312,44 @@ td a {
   margin-top: 10px;
 }
 
+.view-paper-reader .summary-card > div,
+.reader-abstract,
+.paper-section-sources {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.reader-abstract h3 {
+  margin: 6px 0 0;
+  color: var(--sf-ink-secondary);
+  font-size: 13px;
+  font-weight: 620;
+}
+
+.reader-abstract small,
+.paper-section-kind,
+.paper-section-sources figcaption {
+  display: block;
+  margin-top: 7px;
+  color: var(--sf-ink-muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.paper-section-sources figure {
+  margin: 0 0 15px;
+}
+
+.paper-section-sources blockquote {
+  margin: 5px 0 0;
+  padding-inline-start: 12px;
+  border-inline-start: 2px solid var(--sf-border);
+  color: var(--sf-ink-secondary);
+  font-size: 14px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+}
+
 .view-paper-reader .question-board {
   margin-top: 18px;
   border-color: var(--sf-border);

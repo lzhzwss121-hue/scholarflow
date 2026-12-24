@@ -69,11 +69,8 @@ export interface ApiLiteratureSearchResponse {
     workflow_steps?: ApiWorkflowStepState[];
 }
 export type ApiPaperCardCreateRequest = ApiSchema<"PaperCardCreateRequest">;
-export interface ApiPaperCardSection {
-    id: string;
-    title: string;
-    content: string;
-}
+export type ApiAbstractPresentation = ApiSchema<"AbstractPresentation">;
+export type ApiPaperCardSection = ApiSchema<"PaperCardSection">;
 export interface ApiPaperSignals {
     task: string;
     method: string;
@@ -89,6 +86,7 @@ export interface ApiPaperSignals {
     signal_evidence?: Record<string, ApiSignalEvidence>;
 }
 export interface ApiSignalEvidence {
+    paper_id?: string;
     field: string;
     canonical_value: string;
     raw_value: string;
@@ -102,6 +100,7 @@ export interface ApiSignalEvidence {
     availability?: "verified" | "partial" | "missing" | "invalid";
 }
 export interface ApiSignalEvidenceRef {
+    paper_id?: string;
     canonical_value: string;
     raw_value: string;
     source: string;
@@ -221,6 +220,7 @@ export interface ApiResearchSight {
     critique_evidence: ApiResearchSightJudgment[];
 }
 export interface ApiPaperCard {
+    abstract_presentation?: ApiAbstractPresentation | null;
     id: string;
     project_id: string;
     paper_id: string | null;
@@ -267,6 +267,7 @@ export interface ApiDirectionScope {
     queries: string[];
 }
 export interface ApiDirectionPaperReading {
+    abstract_presentation?: ApiAbstractPresentation | null;
     paper: ApiPaper;
     paper_id?: string;
     paper_title?: string;

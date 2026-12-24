@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 from scholarflow_api.full_text import normalize_persisted_evidence_qualification
+from scholarflow_api.rag_context import evidence_sentences
 
 
 @dataclass
@@ -112,7 +113,8 @@ def build_paper_evidence_snippets(
                 id=f"abstract_{index}",
                 source="metadata.abstract",
                 kind=infer_sentence_kind(sentence),
-                text=sentence[:260],
+                text=sentence,
+                section="abstract",
                 note="摘要片段用于约束 ResearchSight，不能替代全文证据。",
                 confidence="medium",
             ),
@@ -149,7 +151,7 @@ def build_paper_evidence_snippets(
                 id=f"{'pdf_full_text' if text_source == 'pdf.full_text' else 'supplemental_text'}_{index}",
                 source=text_source,
                 kind=infer_sentence_kind(located.text),
-                text=located.text[:360],
+                text=located.text,
                 note=(
                     "来自 PDF 文本层的定位片段；语义归类仍需回到原文复核。"
                     if text_source == "pdf.full_text"
@@ -195,7 +197,7 @@ def build_paper_evidence_snippets(
 def infer_missing_evidence(paper: dict[str, Any], sections: list[dict[str, Any]]) -> list[str]:
     missing: list[str] = []
     if not normalize_space(paper.get("abstract", "")):
-        missing.append("缺少 abstract，当前判断只能基于标题和来源元数据。")
+        missing.append("缺少 abstract，无法核对摘要中的主张。")
     if not sections and not normalize_space(paper.get("full_text", "")):
         missing.append("缺少 12 条 paper card 或全文片段，方法和实验判断需要补充。")
     if "arxiv" in normalize_space(paper.get("venue", "")).lower() or "arxiv" in normalize_space(paper.get("source", "")).lower():
@@ -296,7 +298,7 @@ def select_relevant_sentences(text: str, direction: str) -> list[str]:
     if not text:
         return []
     terms = significant_terms(direction)
-    sentences = [normalize_space(sentence) for sentence in re.split(r"(?<=[。！？.!?])\s+", text) if normalize_space(sentence)]
+    sentences = evidence_sentences(normalize_space(text))
     matched = [sentence for sentence in sentences if any(term in sentence.lower() for term in terms)]
     return (matched or sentences)[:2]
 
@@ -330,7 +332,7 @@ def select_full_text_sentences(text: str, direction: str) -> list[LocatedSentenc
 
     def flush() -> None:
         block = normalize_space(" ".join(buffer))
-        for sentence in re.split(r"(?<=[。！？.!?])\s+", block):
+        for sentence in evidence_sentences(block):
             normalized = normalize_space(sentence)
             if len(normalized) >= 40 and current_section not in {"references", "related_work", "front_matter"}:
                 sentences.append(LocatedSentence(normalized, current_section, current_page))

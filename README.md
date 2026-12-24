@@ -155,7 +155,9 @@ RAG 系统中 citation faithfulness 的自动评估方法
 11. 反例设计
 12. 非增量 follow-up idea
 
-卡片会分别标记 task、method、dataset、metric、baseline、claim 和 limitation 的证据状态。缺少字段时保留为缺失，不用通用科研话术补齐。完整协议见 [Deep Paper Card Protocol](docs/deep-paper-card.md)。
+12 节是目录，不代表已经取得 12 项证据。点击“查看本节原文”可核对论文、来源、章节和可用的 PDF 页码。作者报告、已有工作、系统推断和建议实验分开显示；未定位到公式不代表论文没有公式。缺失内容保留为空，补充文本不视为已验证 PDF。完整协议见 [Deep Paper Card Protocol](docs/deep-paper-card.md)，示例与验证范围见[阶段 02 验收](docs/phase-02-evaluation.md)。
+
+摘要默认展示原文，无需密钥。可选英文摘要翻译需要同时将下表两个开关设为 `1`，选择 `deepseek` 或 `openrouter` 并配置相应密钥和默认服务地址。启用后，生成单篇卡片和方向精读时可能逐篇把英文摘要各句及临时编号发往外部服务并产生费用；请先确认有权发送。不会把项目标题、笔记、补充正文或 PDF 随翻译请求发送。失败或规则校验不通过时回退原文；译文只辅助阅读，不作为论文证据。
 
 ## RAG 与研究记忆
 
@@ -298,6 +300,8 @@ examples/workflows/     公开示例
 | --- | --- | --- |
 | `OPENALEX_API_KEY` | 空 | 提高 OpenAlex 可用额度 |
 | `SCHOLARFLOW_MODEL_PROVIDER` | `local` | Plan/action provider：`local`、`openrouter` 或 `deepseek` |
+| `SCHOLARFLOW_ABSTRACT_TRANSLATION` | `0` | 启用英文摘要机器翻译，仍需单独允许外发 |
+| `SCHOLARFLOW_ALLOW_ABSTRACT_TRANSFER` | `0` | 允许向所选服务发送摘要句子；单独开启不会发起翻译 |
 | `SCHOLARFLOW_AGENT_MAX_STEPS` | `8` | Bounded Research Agent 的最大工具步数 |
 | `SCHOLARFLOW_AGENT_MAX_REPLANS` | `2` | 失败后允许的最大受限重规划次数 |
 | `SCHOLARFLOW_AGENT_MAX_RUNTIME_SECONDS` | `900` | 单次执行累计运行时间上限 |

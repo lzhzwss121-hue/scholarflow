@@ -3,6 +3,17 @@
 
 export interface components {
   schemas: {
+    "AbstractPresentation": {
+        "status": "original_zh" | "original_en" | "original_other" | "translated_zh" | "unavailable";
+        "original": string;
+        "text": string;
+        "note": string;
+        "provider": string;
+        "model": string;
+        "source": string;
+        "source_id": string;
+        "external_data_sent"?: boolean;
+      };
     "AgentExecuteRequest": {
         "confirmed"?: boolean;
       };
@@ -423,6 +434,7 @@ export interface components {
         "created_at": string;
       };
     "PaperCard": {
+        "abstract_presentation"?: components["schemas"]["AbstractPresentation"] | null;
         "id": string;
         "project_id": string;
         "paper_id": string | null;
@@ -454,6 +466,8 @@ export interface components {
         "id": string;
         "title": string;
         "content": string;
+        "kind"?: "author_report" | "prior_work" | "inference" | "proposal" | "unknown";
+        "evidence_fields"?: Array<string>;
       };
     "PaperChunk": {
         "id": string;
@@ -877,6 +891,7 @@ export interface components {
         "updated_at": string;
       };
     "SignalEvidence": {
+        "paper_id"?: string;
         "field"?: string;
         "canonical_value"?: string;
         "raw_value"?: string;
@@ -890,6 +905,7 @@ export interface components {
         "availability"?: "verified" | "partial" | "missing" | "invalid";
       };
     "SignalEvidenceRef": {
+        "paper_id"?: string;
         "canonical_value"?: string;
         "raw_value"?: string;
         "source"?: string;

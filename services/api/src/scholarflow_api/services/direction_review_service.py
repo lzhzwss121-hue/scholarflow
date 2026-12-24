@@ -26,9 +26,7 @@ from scholarflow_api.direction_review import (
 from scholarflow_api.jobs.models import DurableJob, JobCancelled
 from scholarflow_api.jobs.repository import cancel_job, enqueue_job
 from scholarflow_api.paper_card import (
-    generate_deep_paper_card,
     paper_slug,
-    render_card_json,
     render_card_markdown,
 )
 from scholarflow_api.research_memory import (
@@ -165,7 +163,7 @@ def execute_project_direction_review(
                 kind="markdown",
                 content_markdown=render_card_markdown(reading.card, reading.paper, reading.full_text),
                 content_json=json.dumps(reading.to_dict(), ensure_ascii=False, indent=2),
-                diff="+ Generated direction-review paper card\n+ Added abstract translation for interactive UI",
+                diff="+ Generated direction-review paper card\n+ Abstract: " + reading.card.abstract_presentation["status"],
                 now=completed_at,
             )
             artifacts.append(card_artifact)

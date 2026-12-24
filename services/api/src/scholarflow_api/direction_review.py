@@ -6,6 +6,7 @@ from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any
 
+from scholarflow_api.abstract_translation import build_abstract_presentation, render_abstract_markdown
 from scholarflow_api.baseline_map import BaselineMap, render_baseline_map_markdown
 from scholarflow_api.full_text import (
     FullTextResult,
@@ -23,7 +24,9 @@ from scholarflow_api.literature import (
     search_literature,
     significant_terms as literature_significant_terms,
 )
-from scholarflow_api.paper_card import DeepPaperCard, generate_deep_paper_card
+from scholarflow_api.paper_card import (
+    DeepPaperCard, build_evidence_segments, generate_deep_paper_card, signal_source_priority, split_sentences,
+)
 from scholarflow_api.research_sight import ResearchSight, build_research_sight
 
 
@@ -83,9 +86,11 @@ class DirectionPaperReading:
     source_text: str = ""
 
     def to_dict(self) -> dict[str, Any]:
+        presentation = self.card.abstract_presentation
         return {
             "paper": self.paper,
-            "abstract_translation": self.abstract_translation,
+            "abstract_translation": presentation.get("text", "") if presentation.get("status") == "translated_zh" else "",
+            "abstract_presentation": presentation or None,
             "evidence_level": self.card.evidence_level,
             "evidence_qualification": self.card.evidence_qualification.model_dump(),
             "full_text": self.full_text,
@@ -248,17 +253,19 @@ def build_direction_readings(
             has_abstract=bool(normalize_space(paper.get("abstract", ""))),
         )
         paper_for_evidence = build_full_text_evidence_paper(paper, full_text)
+        presentation = build_abstract_presentation(paper)
         card = generate_deep_paper_card(
             paper,
             full_text.text if full_text.is_extracted else "",
             evidence_qualification=qualification,
+            abstract_presentation=presentation,
         )
         sections = [section.to_dict() for section in card.sections]
         research_sight = build_research_sight(paper_for_evidence, sections, baseline_map, direction, card.signals)
         readings.append(
             DirectionPaperReading(
                 paper=paper,
-                abstract_translation=translate_abstract_to_chinese(paper),
+                abstract_translation=presentation["text"] if presentation["status"] == "translated_zh" else "",
                 card=card,
                 full_text=full_text.to_provenance(qualification),
                 research_sight=research_sight,
@@ -352,11 +359,15 @@ def enforce_research_sight_diversity(readings: list[DirectionPaperReading]) -> N
 
         follow_up = sight_fingerprint(reading.card.follow_up_idea)
         if any(jaccard_similarity(follow_up, previous) >= 0.72 for previous in follow_up_fingerprints):
-            reading.card.follow_up_idea = (
-                f"无法提出独立 follow-up：`{reading.paper.get('title', '该论文')}` 的 limitation/claim/evaluation 原文证据"
-                "不足以支持与同轮其他论文不同的研究设想。请先补充 PDF 后再判断。"
-            )
-            follow_up = sight_fingerprint(reading.card.follow_up_idea)
+            # Keep the twelve-section view, Markdown and memory in sync.
+            # A repeated proposal is not evidence of missing PDF access.
+            reading.card.follow_up_idea = ""
+            for section in reading.card.sections:
+                if section.id == "follow_up":
+                    section.content = ""
+                    section.kind = "unknown"
+                    section.evidence_fields = []
+            continue
         follow_up_fingerprints.append(follow_up)
 
 
@@ -601,8 +612,11 @@ def render_direction_review_markdown(bundle: DirectionReviewBundle) -> str:
             "\n".join(rows),
             "## Retrieval Warnings",
             "\n".join(f"- {error}" for error in bundle.errors) if bundle.errors else "- none",
-            "## UI Note",
-            "摘要中文翻译和 12 条精读内容保存在每张论文卡片中，前端点击后进入独立阅读页，不在列表页直接铺开。",
+            "## Abstracts",
+            "\n\n".join(
+                f"### {reading.card.paper_title}\n\n{render_abstract_markdown(reading.card.abstract_presentation)}"
+                for reading in bundle.readings
+            ) or "暂无可展示摘要。",
         ],
     )
 
@@ -693,7 +707,7 @@ def build_selection_reason(
     if terms:
         return (
             f"相关性 {quality}；核心匹配词：{', '.join(terms[:5])}；"
-            f"可核验证据：{source_snippet}；证据等级：{evidence_level}；"
+            f"选读依据：{source_snippet}；整卡证据等级：{evidence_level}；"
             f"已定位信号：{', '.join(signal_names) if signal_names else '未定位 claim/dataset/metric/baseline'}；"
             f"{venue}；年份 {paper.get('year') or 'unknown'}。"
         )
@@ -728,28 +742,26 @@ def selection_evidence_snippet(paper: dict[str, Any], matched_terms: list[str]) 
         provenance,
         has_abstract=bool(normalize_space(paper.get("abstract", ""))),
     )
-    source_values = [
-        (
-            "pdf.full_text"
-            if qualification.level == "full_text" and qualification.verified
-            else "user.supplemental_text"
-            if qualification.level == "supplemental_text"
-            else "",
-            normalize_space(paper.get("full_text", "")),
-        ),
-        ("metadata.abstract", normalize_space(paper.get("abstract", ""))),
-        ("metadata.title", normalize_space(paper.get("title", ""))),
-    ]
-    for source, value in source_values:
-        if not source or not value:
+    full_text = paper.get("full_text")
+    verified = qualification.level == "full_text" and qualification.verified
+    segments = build_evidence_segments(
+        normalize_space(paper.get("title", "")), normalize_space(paper.get("abstract", "")),
+        full_text if isinstance(full_text, str) and (verified or qualification.level == "supplemental_text") else "",
+        paper_text_source="pdf.full_text" if verified else "user.supplemental_text",
+    )
+    candidates = []
+    for segment in segments:
+        if segment.section in {"front_matter", "references", "related_work"}:
             continue
-        sentences = [normalize_space(item) for item in re.split(r"(?<=[.!?。！？])\s+", value) if normalize_space(item)]
-        sentence = next(
-            (item for item in sentences if any(term and term in item.lower() for term in matched_terms)),
-            sentences[0] if sentences else value,
-        )
-        return f"{source}=`{truncate_text(sentence, 180)}`"
-    return "没有 title/abstract/full_text 原文片段"
+        for sentence in split_sentences(segment.text):
+            matches = sum(term.lower() in sentence.lower() for term in matched_terms if term)
+            if matches:
+                candidates.append((matches, signal_source_priority(segment.source), segment, sentence))
+    if not candidates:
+        return "未定位到包含匹配词的原文"
+    _, _, segment, quote = max(candidates, key=lambda candidate: candidate[:2])
+    page = f" · p.{segment.page}" if segment.page else ""
+    return f"{segment.source} · {segment.section}{page}=`{quote}`"
 
 
 def has_card_signal(value: str) -> bool:
@@ -795,17 +807,8 @@ def candidate_matched_terms(paper: dict[str, Any]) -> list[str]:
 
 
 def translate_abstract_to_chinese(paper: dict[str, Any]) -> str:
-    abstract = normalize_space(str(paper.get("abstract") or ""))
-    if not abstract:
-        return "当前候选论文没有可用 abstract。需要用户上传 PDF、粘贴摘要，或继续检索补充元数据。"
-    title = normalize_space(str(paper.get("title") or "该论文"))
-    if contains_cjk(abstract):
-        return abstract
-    first_sentence = abstract.split(". ")[0].strip()
-    return (
-        f"中文摘要翻译/概述：`{title}` 主要研究 {first_sentence[:260]}。"
-        " 这段内容由 ScholarFlow 基于英文摘要生成，用于快速阅读入口；正式引用前仍应核对原文。"
-    )
+    """Compatibility display text only; use the presentation for status and provenance."""
+    return build_abstract_presentation(paper)["text"]
 
 
 def infer_subtopics(direction: str) -> list[str]:
@@ -892,11 +895,6 @@ def normalize_space(value: str) -> str:
     return re.sub(r"\s+", " ", value or "").strip()
 
 
-def truncate_text(value: str, limit: int) -> str:
-    normalized = normalize_space(value)
-    return normalized if len(normalized) <= limit else f"{normalized[: limit - 3]}..."
-
-
 def unique_preserve_order(values: list[str]) -> list[str]:
     seen: set[str] = set()
     output: list[str] = []
@@ -906,10 +904,6 @@ def unique_preserve_order(values: list[str]) -> list[str]:
             seen.add(key)
             output.append(value)
     return output
-
-
-def contains_cjk(value: str) -> bool:
-    return bool(re.search(r"[\u4e00-\u9fff]", value))
 
 
 def safe_json_list(value: Any) -> list[str]:

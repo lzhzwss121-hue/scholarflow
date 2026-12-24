@@ -11,6 +11,8 @@ The agent must not reduce this workflow to a generic paper summary.
 - Persist provenance (`status`, `pdf_url`, `source`, parsed pages/characters, and error) without embedding the whole PDF text in metadata.
 - Keep `metadata_only` and `abstract_only` cards conservative. Show one card-level evidence warning instead of copying the same disclaimer into every section.
 - Treat extracted PDF sentences as primary evidence snippets; generated Paper Card prose remains secondary analysis that must be checked against the source.
+- Keep all twelve navigation slots, leaving unsupported content empty. A section's `kind` distinguishes `author_report`, `prior_work`, `inference`, `proposal` and `unknown`. Follow `evidence_fields` into `signals.signal_evidence` and its `evidence_refs` for the source paper ID (when bound), quote, section and page. A verified PDF does not upgrade a statement from metadata or pasted text. “Verified” means source provenance, not scientific truth.
+- Keep `abstract_presentation.original` as the source. Status is `original_zh`, `original_en`, `original_other`, `translated_zh` or `unavailable`. Only a checked machine translation populates the compatibility field `abstract_translation`. A legacy string without provenance is not a translation. Translation is disabled by default; see the [two independent opt-ins](../README.md#deep-paper-card). No remote request is made to restore a card.
 
 ## Output Goals
 
@@ -108,7 +110,7 @@ Required behavior:
 - Explain the intuition behind the objective.
 - Connect the math back to the method behavior.
 
-If the paper does not contain meaningful math or theory, state this clearly and skip the section. Do not fabricate theory.
+If no verifiable expression was located in the available text, say “未定位到可核验公式”. This is a retrieval limit, not evidence that the paper has no math. A statement that the authors prove a theorem is not the proof. Only explain relationships in a located expression, retaining the original definitions and scope; never reconstruct missing terms.
 
 ### 7. Experiment Logic And Claim Validation
 

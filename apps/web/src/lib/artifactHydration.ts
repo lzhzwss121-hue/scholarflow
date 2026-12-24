@@ -1,4 +1,5 @@
 import type {
+  ApiAbstractPresentation,
   ApiAgentPlanStep,
   ApiArtifact,
   ApiArtifactRef,
@@ -184,6 +185,43 @@ function defaultResearchSight(): ApiResearchSight {
   };
 }
 
+/** A legacy abstract_translation string may be a generated overview, not a translation. */
+export function normalizeAbstractPresentation(
+  value: unknown,
+  paperId: string | null | undefined,
+  rawAbstract?: string,
+): ApiAbstractPresentation {
+  const item = isRecord(value) ? value : {};
+  const sourceId = (paperId || "unbound") + ":abstract";
+  const bound = item.source === "metadata.abstract" && item.source_id === sourceId;
+  const saved = bound && typeof item.original === "string" ? item.original.trim() : "";
+  const original = rawAbstract?.trim() || saved;
+  const matches = Boolean(saved && saved.replace(/\s+/g, " ") === original.replace(/\s+/g, " "));
+  const model = asString(item.model).trim();
+  const provider = asString(item.provider);
+  const text = asString(item.text).trim();
+  const sent = matches && item.external_data_sent === true;
+  const translated = item.status === "translated_zh" && sent && model &&
+    ["deepseek", "openrouter"].includes(provider) && /\p{Script=Han}/u.test(text) &&
+    text.replace(/\s+/g, " ") !== original.replace(/\s+/g, " ");
+  const han = original.match(/\p{Script=Han}/gu)?.length ?? 0;
+  const latin = original.match(/[a-z]/gi)?.length ?? 0;
+  const fallback = !original ? "unavailable" : han > latin ? "original_zh" : latin > han ? "original_en" : "original_other";
+  const localStatus = matches && (item.status === "original_zh" || item.status === "original_en" || item.status === "original_other")
+    ? item.status : fallback;
+  return {
+    status: translated ? "translated_zh" : localStatus,
+    original,
+    text: translated ? text : original,
+    source: original ? "metadata.abstract" : "",
+    source_id: original ? sourceId : "",
+    provider: sent ? provider : "",
+    model: sent ? model : "",
+    external_data_sent: sent,
+    note: matches && (translated || item.status === localStatus) ? asString(item.note) : "",
+  };
+}
+
 export function normalizeDirectionReading(
   payloadReading: unknown,
   artifactProjectId: string,
@@ -209,6 +247,7 @@ export function normalizeDirectionReading(
       : [];
   const paper = normalizeApiPaper(rawPaper, artifactProjectId, artifactCreatedAt);
   const rawFullText = reading.full_text ?? card.full_text;
+  const abstract = normalizeAbstractPresentation(reading.abstract_presentation ?? card.abstract_presentation, paper.id, paper.abstract);
   const evidenceQualification = normalizeEvidenceQualification(
     reading.evidence_qualification ?? card.evidence_qualification,
     rawFullText,
@@ -222,7 +261,8 @@ export function normalizeDirectionReading(
     artifact_id: artifactId || null,
     artifact_title: artifactTitle,
     updated_at: firstString(reading.updated_at, card.updated_at, artifactCreatedAt),
-    abstract_translation: asString(reading.abstract_translation),
+    abstract_translation: abstract.status === "translated_zh" ? abstract.text : "",
+    abstract_presentation: abstract,
     evidence_level: evidenceQualification.level,
     evidence_qualification: evidenceQualification,
     full_text: normalizeFullTextProvenance(rawFullText, evidenceQualification),
@@ -373,6 +413,7 @@ function normalizePaperSignals(payload: unknown): ApiPaperSignals | undefined {
               key,
               {
                 field: asString(item.field) || key,
+                paper_id: asString(item.paper_id),
                 canonical_value: asString(item.canonical_value),
                 raw_value: asString(item.raw_value),
                 source: asString(item.source),
@@ -388,6 +429,7 @@ function normalizePaperSignals(payload: unknown): ApiPaperSignals | undefined {
                       }
                       return [{
                         canonical_value: asString(ref.canonical_value),
+                        paper_id: asString(ref.paper_id),
                         raw_value: asString(ref.raw_value),
                         source: asString(ref.source),
                         section: asString(ref.section),
@@ -418,10 +460,13 @@ function normalizePaperSignals(payload: unknown): ApiPaperSignals | undefined {
 
 function normalizePaperCardSection(payload: unknown, index: number): ApiPaperCardSection {
   const section: Record<string, unknown> = isRecord(payload) ? payload : {};
+  const kind = section.kind;
   return {
     id: asString(section.id) || `section_${index + 1}`,
     title: asString(section.title) || `Section ${index + 1}`,
     content: asString(section.content),
+    kind: kind === "author_report" || kind === "prior_work" || kind === "inference" || kind === "proposal" ? kind : "unknown",
+    evidence_fields: asStringArray(section.evidence_fields),
   };
 }
 
@@ -976,7 +1021,7 @@ function hydratePaperCardArtifact(artifactDetail: ApiArtifact, payload: Record<s
   const card = isRecord(artifact.payload.card) ? artifact.payload.card : artifact.payload;
   const paper = isRecord(artifact.payload.paper) ? artifact.payload.paper : {};
   const sections = Array.isArray(card.sections) ? card.sections.map(normalizePaperCardSection) : [];
-  const paperId = firstString(paper.id, card.paper_id);
+  const paperId = firstString(paper.id, card.paper_id, payload.paper_id);
   const paperTitle = firstString(paper.title, card.paper_title);
   const rawFullText = artifact.payload.full_text ?? card.full_text;
   const evidenceQualification = normalizeEvidenceQualification(
@@ -1000,6 +1045,9 @@ function hydratePaperCardArtifact(artifactDetail: ApiArtifact, payload: Record<s
     evidence_qualification: evidenceQualification,
     full_text: normalizeFullTextProvenance(rawFullText, evidenceQualification),
     signals: normalizePaperSignals(card.signals),
+    abstract_presentation: normalizeAbstractPresentation(
+      card.abstract_presentation ?? payload.abstract_presentation, paperId, asString(paper.abstract),
+    ),
     sections,
     weakest_assumption: typeof card.weakest_assumption === "string" ? card.weakest_assumption : "",
     minimal_reproduction: typeof card.minimal_reproduction === "string" ? card.minimal_reproduction : "",
@@ -1333,6 +1381,7 @@ function directionReadingToPaperCard(reading: ApiDirectionPaperReading): ApiPape
     artifact_id: reading.artifact_id ?? null,
     source_artifact_title: reading.artifact_title,
     card_source: "direction_review_artifact",
+    abstract_presentation: reading.abstract_presentation,
     evidence_level: reading.evidence_level,
     evidence_qualification: reading.evidence_qualification,
     full_text: reading.full_text,

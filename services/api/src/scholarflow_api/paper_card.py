@@ -5,7 +5,9 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from scholarflow_api.abstract_translation import build_abstract_presentation, render_abstract_markdown
 from scholarflow_api.full_text import qualify_card_context
+from scholarflow_api.rag_context import evidence_sentences
 from scholarflow_api.schemas import EvidenceQualification
 
 
@@ -14,8 +16,10 @@ class PaperCardSection:
     id: str
     title: str
     content: str
+    kind: str = "unknown"
+    evidence_fields: list[str] = field(default_factory=list)
 
-    def to_dict(self) -> dict[str, str]:
+    def to_dict(self) -> dict[str, Any]:
         return asdict(self)
 
 
@@ -29,6 +33,7 @@ class SignalEvidenceRef:
     quote: str
     confidence: str
     validation_errors: list[str] = field(default_factory=list)
+    paper_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -47,6 +52,7 @@ class SignalEvidence:
     validation_errors: list[str] = field(default_factory=list)
     evidence_refs: list[SignalEvidenceRef] = field(default_factory=list)
     availability: str = "partial"
+    paper_id: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -82,10 +88,12 @@ class DeepPaperCard:
     minimal_reproduction: str
     counterexample: str
     follow_up_idea: str
+    abstract_presentation: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "paper_title": self.paper_title,
+            "abstract_presentation": self.abstract_presentation,
             "evidence_level": self.evidence_level,
             "evidence_qualification": self.evidence_qualification.model_dump(),
             "signals": self.signals.to_dict(),
@@ -118,12 +126,11 @@ def generate_deep_paper_card(
     extra_context: str = "",
     *,
     evidence_qualification: EvidenceQualification | None = None,
+    abstract_presentation: dict[str, Any] | None = None,
 ) -> DeepPaperCard:
     title = normalize_space(paper.get("title") or "Untitled Paper")
     abstract = normalize_space(paper.get("abstract") or "")
     venue = normalize_space(paper.get("venue") or paper.get("source") or "unknown venue")
-    year = normalize_space(str(paper.get("year") or "unknown year"))
-    context = normalize_space(f"{abstract} {extra_context}")
     qualification = qualify_card_context(
         extra_context,
         evidence_qualification,
@@ -141,94 +148,25 @@ def generate_deep_paper_card(
         ),
         venue=venue,
     )
-    focus = infer_focus(title, context)
-    weakest_assumption = build_weakest_assumption(focus, signals)
-    minimal_reproduction = build_minimal_reproduction(signals, title)
-    counterexample = build_counterexample(signals, focus)
-    follow_up = build_follow_up_idea(signals, focus)
-    if evidence_level == "metadata_only":
-        weakest_assumption = ""
-        minimal_reproduction = ""
-        counterexample = ""
-        follow_up = ""
-
-    sections = apply_evidence_boundary_to_sections(
-        [
-        PaperCardSection(
-            "research_problem",
-            "1. 研究问题与背景",
-            build_research_problem_section(title, year, venue, signals, context),
-        ),
-        PaperCardSection(
-            "prior_work",
-            "2. 已有研究与不足",
-            build_prior_work_section(signals),
-        ),
-        PaperCardSection(
-            "author_reasoning",
-            "3. 作者可能的思考路径重建",
-            build_author_reasoning_section(signals),
-        ),
-        PaperCardSection(
-            "intuition",
-            "4. 核心 Intuition",
-            build_intuition_section(signals),
-        ),
-        PaperCardSection(
-            "method_pipeline",
-            "5. 方法 Pipeline 与真实例子",
-            build_method_pipeline_section(signals),
-        ),
-        PaperCardSection(
-            "math_theory",
-            "6. 数学与理论解释",
-            build_math_section(focus, signals),
-        ),
-        PaperCardSection(
-            "experiment_logic",
-            "7. 实验逻辑与 Claim 验证",
-            build_experiment_logic_section(signals),
-        ),
-        PaperCardSection(
-            "takeaways",
-            "8. Take-aways",
-            build_takeaways_section(signals, focus),
-        ),
-        PaperCardSection(
-            "weakest_assumption",
-            "9. 最脆弱的假设",
-            weakest_assumption,
-        ),
-        PaperCardSection(
-            "minimal_reproduction",
-            "10. 一周最小复现实验",
-            minimal_reproduction,
-        ),
-        PaperCardSection(
-            "counterexample",
-            "11. 反例设计",
-            counterexample,
-        ),
-        PaperCardSection(
-            "follow_up",
-            "12. 非增量 Follow-up Idea",
-            follow_up,
-        ),
-        ],
-        evidence_level,
-        title,
-    )
-
+    for evidence in signals.signal_evidence.values():
+        evidence.paper_id = str(paper.get("id") or "")
+        for ref in evidence.evidence_refs:
+            ref.paper_id = evidence.paper_id
+    sections = compose_sections(signals, evidence_level, title)
+    by_id = {s.id: s.content for s in sections}
+    if abstract_presentation is None:
+        abstract_presentation = build_abstract_presentation(paper, allow_remote=False)
     return DeepPaperCard(
         paper_title=title,
         evidence_level=evidence_level,
         evidence_qualification=qualification,
         signals=signals,
         sections=sections,
-        weakest_assumption=weakest_assumption,
-        minimal_reproduction=minimal_reproduction,
-        counterexample=counterexample,
-        follow_up_idea=follow_up,
+        weakest_assumption=by_id["weakest_assumption"],
+        minimal_reproduction=by_id["minimal_reproduction"],
+        counterexample=by_id["counterexample"],
+        follow_up_idea=by_id["follow_up"],
+        abstract_presentation=abstract_presentation,
     )
 
 
@@ -270,35 +208,6 @@ DATASET_NAMES = [
     "DIV2K",
     "EndoVis-18",
     "OfficeBench",
-]
-
-METRIC_NAMES = [
-    "accuracy",
-    "acc",
-    "F1",
-    "precision",
-    "recall",
-    "AUC",
-    "mAP",
-    "IoU",
-    "win rate",
-    "human evaluation",
-    "PSNR",
-    "SSIM",
-    "LPIPS",
-    "FID",
-    "BLEU",
-    "ROUGE",
-    "CIDEr",
-    "faithfulness",
-    "grounding accuracy",
-    "hallucination rate",
-    "CHAIRs",
-    "CHAIRi",
-    "Dice",
-    "task success rate",
-    "step failure rate",
-    "execution steps",
 ]
 
 METRIC_ALIASES = {
@@ -357,53 +266,6 @@ BASELINE_ALIASES = {
     "AWM": ["AWM", "A WM"],
 }
 
-METHOD_MARKERS = [
-    "we propose",
-    "we introduce",
-    "we present",
-    "our method",
-    "our framework",
-    "our model",
-    "architecture",
-    "algorithm",
-    "pipeline",
-    "training",
-    "decoding",
-    "prompt",
-]
-
-CLAIM_MARKERS = [
-    "we show",
-    "we demonstrate",
-    "outperform",
-    "improve",
-    "achieve",
-    "state-of-the-art",
-    "sota",
-    "effective",
-    "robust",
-    "reveals",
-    "find that",
-    "we find",
-]
-
-LIMITATION_MARKERS = [
-    "limitation",
-    "limited",
-    "however",
-    "challenge",
-    "failure",
-    "fails",
-    "bias",
-    "shortcut",
-    "spurious",
-    "mismatch",
-    "hides",
-    "brittle",
-    "inadequate",
-    "gap",
-]
-
 OWN_LIMITATION_MARKERS = [
     "a limitation of our",
     "our limitation",
@@ -437,28 +299,6 @@ class EvidenceSegment:
     text: str
 
 
-def apply_evidence_boundary_to_sections(
-    sections: list[PaperCardSection],
-    evidence_level: str,
-    paper_title: str,
-) -> list[PaperCardSection]:
-    if evidence_level == "metadata_only":
-        # Keep the only available paper-specific signal (the title) in the
-        # research-problem section. Evidence diagnostics belong to the card
-        # boundary/checklist, not in twelve pseudo-research paragraphs.
-        return [
-            PaperCardSection(
-                section.id,
-                section.title,
-                f"`{paper_title}`" if section.id == "research_problem" else "",
-            )
-            for section in sections
-        ]
-    # Abstract/full-text cards keep distinct paper-specific content. The global
-    # evidence boundary is rendered once instead of being repeated 12 times.
-    return sections
-
-
 def evidence_boundary_sentence(evidence_level: str) -> str:
     if evidence_level == "metadata_only":
         return (
@@ -474,12 +314,6 @@ def evidence_boundary_sentence(evidence_level: str) -> str:
         "证据边界（abstract_only）：当前没有 PDF/完整正文，下面是基于标题和摘要的阅读提纲，"
         "不能当作已讲清整篇论文。"
     )
-
-
-def evidence_gap_sentence(evidence_level: str) -> str:
-    if evidence_level == "metadata_only":
-        return "缺少 abstract、method、experiment、baseline、dataset、metric 和 failure case 原文证据。"
-    return "缺少 PDF/完整正文中的 method、experiment、baseline、ablation、failure case 和表格证据。"
 
 
 def extract_paper_signals(
@@ -498,28 +332,9 @@ def extract_paper_signals(
         paper_text,
         paper_text_source=paper_text_source,
     )
-    contribution_body = normalize_space(
-        " ".join(
-            segment.text
-            for segment in segments
-            if segment.source == "pdf.full_text"
-            and segment.section not in {"references", "related_work", "front_matter"}
-        ),
-    )
-    combined = normalize_space(f"{title_text}. {abstract_text} {contribution_body}")
-    contribution_type, contribution_evidence = infer_contribution_type(
-        title,
-        abstract_text,
-        contribution_body,
-        venue,
-    )
-    task, task_evidence = extract_task_signal_from_segments(
-        segments,
-        title,
-        abstract,
-        combined,
-        contribution_type,
-    )
+    contribution_type, contribution_ref = extract_contribution(segments)
+    contribution_evidence = f"贡献证据：{contribution_ref.quote}" if contribution_ref else ""
+    task, task_evidence = extract_task_signal_from_segments(segments, title_text)
     method, method_evidence = extract_method_signal_from_segments(segments, contribution_type)
     dataset, dataset_evidence = extract_named_signal_from_segments(
         segments,
@@ -550,9 +365,11 @@ def extract_paper_signals(
             ("claim", claim_evidence),
             ("limitation", limitation_evidence),
             ("prior_work_limitation", prior_work_evidence),
+            ("contribution", contribution_ref),
         ]
         if evidence is not None
     }
+    signal_evidence.update(extract_context_signals(segments))
     signals = PaperSignals(
         task=task,
         method=method,
@@ -646,7 +463,7 @@ def build_evidence_segments(
         page_match = re.fullmatch(r"\[PDF page (\d+)\]", line.strip())
         if page_match:
             flush()
-            page = int(page_match.group(1))
+            page = int(page_match.group(1)) if paper_text_source == "pdf.full_text" else None
             continue
         section_match = re.fullmatch(r"\[Section: ([a-z_]+)\]", line.strip())
         if section_match:
@@ -690,11 +507,6 @@ def extract_method_signal_from_segments(
     segments: list[EvidenceSegment],
     contribution_type: str,
 ) -> tuple[str, SignalEvidence | None]:
-    if contribution_type == "survey":
-        return (
-            "综述/调研型贡献：主要方法应是组织、比较和归纳已有文献，而不是提出可训练模型。",
-            None,
-        )
     hit = find_ranked_own_sentence(
         segments,
         purpose="method",
@@ -731,6 +543,8 @@ def extract_named_signal_from_segments(
         if segment.source == "metadata.title" or segment.section in {"references", "related_work", "front_matter"}:
             continue
         for sentence in split_sentences(segment.text):
+            if is_prior_work_sentence(sentence) or excludes_evaluation(sentence):
+                continue
             lower = f" {sentence.lower()} "
             sentence_matches: list[tuple[str, str]] = []
             for canonical, variants in aliases.items():
@@ -867,15 +681,18 @@ def extract_baseline_signal_from_segments(
     for segment in segments:
         if segment.section not in {"abstract", "method", "experiments", "results", "unknown"}:
             continue
-        searchable_text = re.sub(r"(?<=\d)\.(?=\d)", "__DECIMAL_DOT__", segment.text)
-        for pattern in patterns:
-            match = re.search(pattern, searchable_text)
-            if match:
-                raw_value = truncate_text(match.group(1).replace("__DECIMAL_DOT__", "."), 360)
+        for quote in split_sentences(segment.text):
+            if is_prior_work_sentence(quote) or excludes_evaluation(quote):
+                continue
+            searchable_text = re.sub(r"(?<=\d)\.(?=\d)", "__DECIMAL_DOT__", quote)
+            for pattern in patterns:
+                match = re.search(pattern, searchable_text)
+                if not match:
+                    continue
+                raw_value = match.group(1).replace("__DECIMAL_DOT__", ".")
                 baseline_names = extract_baseline_names(raw_value)
                 if not baseline_names:
                     continue
-                quote = sentence_containing_offset(segment.text, match.start())
                 canonical_value = ", ".join(baseline_names)
                 value = f"Baseline evidence: {canonical_value}"
                 evidence_refs = [
@@ -919,8 +736,6 @@ def extract_claim_signal_from_segments(
         segment, sentence = hit
         value = f"核心 claim 证据：{sentence}"
         return value, make_signal_evidence("claim", value, sentence, segment)
-    if "?" in title:
-        return "", None
     return "", None
 
 
@@ -933,6 +748,8 @@ def extract_own_limitation_signal(
         sentences = split_sentences(segment.text)
         for index, sentence in enumerate(sentences):
             lower = sentence.lower()
+            if is_prior_work_sentence(sentence):
+                continue
             resolution_statement = bool(
                 re.search(
                     r"\b(?:to|we|our (?:method|approach|model))\s+"
@@ -977,13 +794,11 @@ def extract_own_limitation_signal(
                 continue
             quote = sentence
             if is_generic_limitation_lead(sentence):
-                follow_ups = [
-                    candidate
-                    for candidate in sentences[index + 1 : index + 3]
-                    if is_specific_limitation_sentence(candidate)
-                ]
-                if not follow_ups:
+                follow_ups = sentences[index + 1 : index + 3]
+                if not follow_ups or not is_specific_limitation_sentence(follow_ups[0]):
                     continue
+                if len(follow_ups) == 2 and not is_specific_limitation_sentence(follow_ups[1]):
+                    follow_ups.pop()
                 quote = normalize_space(" ".join([sentence, *follow_ups]))
             elif not is_specific_limitation_sentence(sentence):
                 continue
@@ -1085,21 +900,6 @@ def extract_prior_work_limitation_signal(
     return "", None
 
 
-def find_segment_sentence(
-    segments: list[EvidenceSegment],
-    markers: list[str],
-    *,
-    allowed_sections: set[str],
-) -> tuple[EvidenceSegment, str] | None:
-    for segment in segments:
-        if segment.section not in allowed_sections:
-            continue
-        sentence = find_sentence(segment.text, markers)
-        if sentence:
-            return segment, sentence
-    return None
-
-
 def find_ranked_own_sentence(
     segments: list[EvidenceSegment],
     *,
@@ -1132,6 +932,8 @@ def find_ranked_own_sentence(
             continue
         for sentence in split_sentences(segment.text):
             lower = sentence.lower()
+            if purpose in {"method", "benchmark"} and excludes_method(sentence):
+                continue
             if purpose == "method" and is_method_configuration_sentence(sentence):
                 continue
             if re.search(
@@ -1175,13 +977,7 @@ def find_ranked_own_sentence(
                     lower,
                 )
             )
-            benchmark_ownership = bool(
-                re.search(
-                    r"\bwe\s+(?:introduce|present|build|construct|release|develop)\b"
-                    r".{0,120}\b(?:benchmark|dataset|evaluation (?:protocol|suite|set))\b",
-                    lower,
-                )
-            )
+            benchmark_ownership = bool(re.search(_CONTRIBUTIONS["benchmark"], lower))
             prior_work = is_prior_work_sentence(sentence)
             if purpose == "method":
                 relevant = own_method and not benchmark_ownership
@@ -1192,6 +988,8 @@ def find_ranked_own_sentence(
             if not relevant or prior_work:
                 continue
             score = 8
+            if segment.source == "pdf.full_text":
+                score += 4
             if segment.section == "method" and purpose == "method":
                 score += 5
             if segment.section in {"results", "conclusion"} and purpose == "claim":
@@ -1220,8 +1018,7 @@ def find_ranked_own_sentence(
                     score += 6
             if re.search(r"\[[0-9,\s-]+\]", sentence):
                 score -= 2
-            limit = 420 if purpose == "claim" else 320
-            ranked.append((score, -segment_index, segment, truncate_text(sentence, limit)))
+            ranked.append((score, -segment_index, segment, sentence))
     if not ranked:
         return None
     _score, _order, segment, sentence = max(ranked, key=lambda item: (item[0], item[1]))
@@ -1246,6 +1043,24 @@ def is_method_configuration_sentence(sentence: str) -> bool:
     )
 
 
+def excludes_method(sentence: str) -> bool:
+    return bool(re.search(
+        r"\b(?:not|never|cannot|neither)\s+(?:explicitly\s+)?(?:propose|introduce|use|employ|"
+        r"define|present|build|construct|design|apply|develop|release)\b|"
+        r"\bwe (?:introduce|present|propose|develop|use|define) (?:no|neither|(?:a )?comparison of)\b|"
+        r"(?:我们|本文)(?:并未|不|没有|未)(?:提出|设计|采用|定义)", sentence, re.I,
+    ))
+
+
+def excludes_evaluation(sentence: str) -> bool:
+    # A negative result is still a result. Reject excluded settings, not "did not improve".
+    return bool(re.search(
+        r"\b(?:not|never|cannot|neither)\s+(?:been |be )?(?:evaluat|compar|test|measur|report|"
+        r"train|includ|us(?:e|ing))|\b(?:excluding|except for|not on|without evaluating)\b|"
+        r"(?:不|未|没有)(?:在.{1,40}上)?(?:评估|测试|使用|报告|比较)", sentence, re.I,
+    ))
+
+
 def is_prior_work_sentence(sentence: str) -> bool:
     lower = normalize_space(sentence).lower()
     prior_subjects = [
@@ -1255,6 +1070,13 @@ def is_prior_work_sentence(sentence: str) -> bool:
         "previous approach",
         "prior work",
         "prior method",
+        "previous work",
+        "previous study",
+        "earlier work",
+        "prior studies",
+        "et al.",
+        "已有研究",
+        "前人工作",
         "other method",
         "several approach",
         "recent method",
@@ -1366,7 +1188,7 @@ def make_signal_evidence(
         source=segment.source,
         section=segment.section,
         page=segment.page,
-        quote=truncate_text(quote or raw_value, 360),
+        quote=quote or raw_value,
         confidence=(
             "high"
             if segment.source == "pdf.full_text"
@@ -1393,7 +1215,7 @@ def make_signal_evidence_ref(
         source=segment.source,
         section=segment.section,
         page=segment.page,
-        quote=truncate_text(quote or raw_value, 360),
+        quote=quote or raw_value,
         confidence=(
             "high"
             if segment.source == "pdf.full_text"
@@ -1415,290 +1237,114 @@ def signal_source_priority(source: str) -> int:
     return 0
 
 
-def sentence_containing_offset(text: str, offset: int) -> str:
-    for sentence in split_sentences(text):
-        start = text.find(sentence)
-        if start <= offset <= start + len(sentence):
-            return truncate_text(sentence, 360)
-    return truncate_text(text, 360)
+# A title can identify a subject, not an author's contribution. Require a
+# self-description and retain the complete matching sentence for every label.
+_CONTRIBUTIONS = {
+    "survey": r"\b(?:we (?:survey|review) (?:the )?(?:literature|field|research|studies)|"
+              r"(?:we|this (?:paper|work)) (?:provide|conduct|present|offer|introduce)s? "
+              r"(?:an? |the )?(?:comprehensive |systematic )?(?:survey|review|overview|taxonomy))\b",
+    "benchmark": r"\bwe (?:introduce|present|build|construct|release|develop) "
+                 r"(?:(?!(?:for|on|with|using|and|to|from|existing)\b)[\w-]+,? ){0,7}"
+                 r"(?:benchmark|dataset|evaluation (?:protocol|suite|set))\b",
+    "analysis": r"\b(?:we (?:analyze|analyse|investigate|characterize|examine)|"
+                r"this (?:paper|work) (?:analyzes|analyses|investigates|characterizes|examines))\b",
+    "system": r"\bwe (?:propose|build|develop|introduce|present|design) (?:an? |the )?"
+              r"(?:[\w-]+ ){0,3}(?:agent|system|scheduler|orchestrator)\b",
+    "method": r"\bwe (?:propose|introduce|present|develop|design)\b"
+              r"(?![^.!?]{0,70}(?:experimental setup|related work|paper organization))|"
+              r"(?:本文|我们)(?:提出|设计|开发)",
+}
 
 
-def infer_contribution_type(title: str, abstract: str, paper_text: str, venue: str) -> tuple[str, str]:
-    """Classify the contribution from an explicit claim, not incidental citations.
-
-    Full papers routinely contain phrases such as "we review related work" or
-    cite survey papers. Those mentions must not turn an analysis or benchmark
-    paper into a survey. Survey classification therefore needs a title signal
-    or an explicit self-description near the abstract/introduction.
-    """
-    title_text = normalize_space(title)
-    abstract_text = normalize_space(abstract)
-    body_text = normalize_space(paper_text)
-    title_lower = title_text.lower()
-    survey_title_patterns = [
-        r"\b(?:a|an|the)?\s*(?:comprehensive\s+)?survey\b",
-        r"\b(?:a|an|the)?\s*(?:systematic\s+)?review\b",
-        r"\boverview\b",
-        r"\btaxonomy\b",
-    ]
-    for pattern in survey_title_patterns:
-        if re.search(pattern, title_lower):
-            return "survey", f"标题证据：{truncate_text(title_text)}"
-
-    survey_self_description_patterns = [
-        r"\b(?:this (?:paper|work)|we)\s+(?:present|provide|conduct|offer|develop|introduce)\s+(?:a|an|the)?\s*(?:comprehensive\s+|systematic\s+)?(?:survey|review|overview|taxonomy)\b",
-        r"\b(?:this (?:paper|work)|we)\s+(?:survey|review)\s+(?:the\s+)?(?:literature|field|research|studies)\b",
-        r"\b(?:a|an)\s+(?:comprehensive\s+|systematic\s+)?(?:survey|review)\s+of\b",
-    ]
-    for source_name, source_text in (("摘要", abstract_text), ("正文", body_text[:12000])):
-        for sentence in split_sentences(source_text):
-            if any(re.search(pattern, sentence, flags=re.IGNORECASE) for pattern in survey_self_description_patterns):
-                return "survey", f"{source_name}证据：{truncate_text(sentence)}"
-
-    evidence_sources = [abstract_text, body_text]
-    title_type_patterns = [
-        ("benchmark", [r"\bbenchmark\b", r"\bdataset\b"]),
-        (
-            "analysis",
-            [
-                r"\banalysis\b",
-                r"\bunderstanding\b",
-                r"\binvestigat(?:e|ing|ion)\b",
-                r"\bcharacteriz",
-                r"\bcircuits?\b",
-                r"\bwhat makes\b",
-            ],
-        ),
-        ("system", [r"\bagent\b", r"\bworkflow\b", r"\bsystem\b"]),
-    ]
-    for contribution_type, patterns in title_type_patterns:
-        if any(re.search(pattern, title_lower) for pattern in patterns):
-            evidence = find_owned_contribution_evidence(evidence_sources, contribution_type)
-            return contribution_type, evidence or f"标题证据：{truncate_text(title_text)}"
-
-    method_evidence = find_owned_contribution_evidence(evidence_sources, "method")
-    benchmark_evidence = find_owned_contribution_evidence(evidence_sources, "benchmark")
-    analysis_evidence = find_owned_contribution_evidence(evidence_sources, "analysis")
-    system_evidence = find_owned_contribution_evidence(evidence_sources, "system")
-    if method_evidence:
-        return "method", method_evidence
-    if benchmark_evidence:
-        return "benchmark", benchmark_evidence
-    if analysis_evidence:
-        return "analysis", analysis_evidence
-    if system_evidence:
-        return "system", system_evidence
-    return "unknown", "未发现可定位的贡献类型证据。"
-
-
-def find_owned_contribution_evidence(texts: list[str], contribution_type: str) -> str:
-    patterns = {
-        "method": [
-            r"\bwe\s+(?:propose|introduce|present|develop|design)\b"
-            r"(?![^.!?]{0,100}\b(?:benchmark|dataset|evaluation (?:protocol|suite|set))\b)",
-            r"\bour\s+(?:method|approach|framework|model|algorithm|intervention)\b",
-        ],
-        "benchmark": [
-            r"\bwe\s+(?:introduce|present|build|construct|release|develop)\b"
-            r".{0,120}\b(?:benchmark|dataset|evaluation (?:protocol|suite|set))\b",
-        ],
-        "analysis": [
-            r"\bwe\s+(?:analyze|analyse|investigate|characterize|study|examine)\b",
-            r"\bthis (?:paper|work)\s+(?:analyzes|analyses|investigates|characterizes|studies|examines)\b",
-        ],
-        "system": [
-            r"\bwe\s+(?:build|develop|introduce|present)\b.{0,100}\b(?:agent|workflow|system)\b",
-            r"\bour\s+(?:agent|workflow|system)\b",
-        ],
-    }
-    for text in texts:
-        for sentence in split_sentences(text):
-            if is_prior_work_sentence(sentence):
+def extract_contribution(segments: list[EvidenceSegment]) -> tuple[str, SignalEvidence | None]:
+    for segment in sorted(segments, key=lambda s: signal_source_priority(s.source), reverse=True):
+        if segment.section not in {"abstract", "introduction", "method", "conclusion", "unknown"}:
+            continue
+        for sentence in split_sentences(segment.text):
+            if is_prior_work_sentence(sentence) or excludes_method(sentence):
                 continue
-            if any(re.search(pattern, sentence, flags=re.IGNORECASE) for pattern in patterns[contribution_type]):
-                return f"贡献证据：{truncate_text(sentence)}"
-    return ""
-
-
-def find_first_evidence_sentence(texts: list[str], markers: list[str]) -> str:
-    for text in texts:
-        sentence = find_sentence(text, markers)
-        if sentence:
-            return f"贡献证据：{sentence}"
-    return ""
-
-
-def extract_task_signal(title: str, abstract: str, text: str, contribution_type: str) -> str:
-    lower = text.lower()
-    if contribution_type == "survey":
-        return f"围绕 `{title}` 的文献图谱、问题分类或研究脉络梳理"
-    match = re.search(r"\bfor\s+([^:.;!?]{4,120})", title, flags=re.IGNORECASE)
-    if match:
-        return truncate_text(match.group(1))
-    if "hallucination" in lower or "幻觉" in lower:
-        return "vision-language model hallucination 的检测、评估或缓解"
-    if "visual grounding" in lower or "grounded" in lower or "evidence" in lower or "faithful" in lower:
-        return "模型输出是否与可验证视觉证据一致"
-    if "benchmark" in lower or "evaluation" in lower:
-        return "benchmark/evaluation 是否真实测到目标 AI 能力"
-    if "super-resolution" in lower or "image restoration" in lower:
-        return "图像恢复/超分辨率中的质量提升与可部署性问题"
-    if "agent" in lower or "workflow" in lower:
-        return "科研 agent 的流程规划、工具调用与结果追踪"
-    return infer_focus(title, abstract)
+            for kind, pattern in _CONTRIBUTIONS.items():
+                if re.search(pattern, sentence, re.I):
+                    return kind, make_signal_evidence("contribution", kind, sentence, segment)
+    return "unknown", None
 
 
 def extract_task_signal_from_segments(
-    segments: list[EvidenceSegment],
-    title: str,
-    abstract: str,
-    text: str,
-    contribution_type: str,
+    segments: list[EvidenceSegment], title: str,
 ) -> tuple[str, SignalEvidence | None]:
-    value = extract_task_signal(title, abstract, text, contribution_type)
-    title_terms = {
-        token
-        for token in re.findall(r"[a-z][a-z0-9-]{3,}", normalize_space(title).lower())
-        if token not in {"with", "from", "using", "towards", "through"}
-    }
-    ranked: list[tuple[int, int, EvidenceSegment, str]] = []
-    for segment_index, segment in enumerate(segments):
-        if segment.section in {"references", "related_work", "front_matter"}:
+    """Only use a title-derived task with a passage actually containing it."""
+    match = re.search(r"\bfor\s+([^:.;!?]{4,120})", title, re.I)
+    phrase = match.group(1) if match else ""
+    ranked = []
+    for segment in segments:
+        if segment.section not in {"abstract", "introduction", "method", "unknown", "title"}:
             continue
         for sentence in split_sentences(segment.text):
-            lower = sentence.lower()
-            explicit_task = bool(
-                re.search(
-                    r"\bwe\s+(?:study|investigate|analyze|analyse|address|tackle|evaluate|"
-                    r"examine|focus on|aim to|seek to)\b",
-                    lower,
-                )
-                or re.search(
-                    r"\bthis (?:paper|work)\s+(?:studies|investigates|analyzes|analyses|"
-                    r"addresses|evaluates|examines|focuses on)\b",
-                    lower,
-                )
-                or re.search(r"\b(?:task|problem|goal|objective)\s+(?:is|of this work|we address)\b", lower)
-            )
-            overlap = len(
-                title_terms
-                & {
-                    token
-                    for token in re.findall(r"[a-z][a-z0-9-]{3,}", lower)
-                }
-            )
-            title_for_task = segment.source == "metadata.title" and bool(
-                re.search(r"\bfor\b", lower)
-            )
-            if not explicit_task and overlap < 2 and not title_for_task:
+            if is_prior_work_sentence(sentence):
                 continue
-            score = signal_source_priority(segment.source) * 4
-            if explicit_task:
-                score += 5
-            if segment.section in {"introduction", "abstract"}:
-                score += 2
-            if title_for_task:
-                score += 2
-            ranked.append((score, -segment_index, segment, sentence))
+            explicit = re.search(
+                r"\bwe (?:study|investigate|analyze|analyse|address|tackle|examine|focus on|aim to|seek to)\b|"
+                r"\bthis (?:paper|work) (?:studies|investigates|analyzes|addresses|examines|focuses on)\b|"
+                r"\b(?:task|problem|goal|objective) (?:is|of this work|we address)\b|"
+                r"(?:本文|我们)(?:研究|关注|针对)", sentence, re.I,
+            )
+            contains_phrase = phrase and phrase.casefold() in sentence.casefold()
+            if not explicit and not contains_phrase:
+                continue
+            priority = signal_source_priority(segment.source) + (5 if explicit else 0)
+            value = phrase if contains_phrase else sentence
+            ranked.append((priority, value, sentence, segment))
     if not ranked:
-        return value, None
-    _score, _order, segment, sentence = max(ranked, key=lambda item: (item[0], item[1]))
+        return "", None
+    _, value, sentence, segment = max(ranked, key=lambda item: item[0])
     return value, make_signal_evidence("task", value, sentence, segment, quote=sentence)
 
 
-def extract_method_signal(text: str, contribution_type: str) -> str:
-    if contribution_type == "survey":
-        return "综述/调研型贡献：主要方法应是组织、比较和归纳已有文献，而不是提出可训练模型。"
-    sentence = find_sentence(text, METHOD_MARKERS)
-    if sentence:
-        return f"方法证据：{sentence}"
-    if contribution_type == "benchmark":
-        benchmark_sentence = find_sentence(text, ["benchmark", "dataset", "evaluation", "protocol"])
-        if benchmark_sentence:
-            return f"评测/benchmark 构造方法：{benchmark_sentence}"
-    return insufficient("摘要/正文中没有抽到明确方法机制、模型结构、训练策略或评测协议")
-
-
-def extract_claim_signal(text: str, title: str) -> str:
-    sentence = find_sentence(text, CLAIM_MARKERS)
-    if sentence:
-        return f"核心 claim 证据：{sentence}"
-    if "?" in title:
-        return insufficient("标题更像研究问题，摘要/正文未给出明确结论型 claim")
-    return insufficient("未发现 we show/demonstrate/outperform/improve 等明确 claim 句")
-
-
-def extract_limitation_signal(text: str) -> str:
-    sentence = find_sentence(text, LIMITATION_MARKERS)
-    if sentence:
-        return f"显式或隐含不足：{sentence}"
-    return insufficient("摘要/正文未明确说明已有方法不足或 failure mode")
-
-
-def extract_named_signal(text: str, names: list[str], missing_reason: str) -> str:
-    found: list[str] = []
-    for name in names:
-        pattern = r"(?<![A-Za-z0-9])" + re.escape(name) + r"(?![A-Za-z0-9])"
-        if re.search(pattern, text, flags=re.IGNORECASE):
-            found.append(name)
-    if found:
-        return ", ".join(unique_preserve_order(found))
-    return insufficient(missing_reason)
-
-
-def extract_named_signal_priority(texts: list[str], names: list[str], missing_reason: str) -> str:
-    for text in texts:
-        if not normalize_space(text):
+def extract_context_signals(segments: list[EvidenceSegment]) -> dict[str, SignalEvidence]:
+    """Keep an author's mathematical assertion distinct from its actual expression."""
+    found: dict[str, SignalEvidence] = {}
+    for segment in sorted(segments, key=lambda s: signal_source_priority(s.source), reverse=True):
+        if segment.section not in {"method", "abstract", "introduction", "experiments", "results", "unknown", "theory"}:
             continue
-        signal = extract_named_signal(text, names, missing_reason)
-        if has_signal(signal):
-            return signal
-    return insufficient(missing_reason)
+        sentences = split_sentences(segment.text)
+        for index, sentence in enumerate(sentences):
+            if is_prior_work_sentence(sentence):
+                continue
+            if re.search(
+                r"\b(?:we|our|this (?:paper|work))\b.{0,120}\b(?:loss(?: function)?|theorems?|"
+                r"lemma|corollary|objective function|proof|convergence bound)\b|"
+                r"(?:本文|我们).{0,60}(?:损失函数|定理|引理|收敛界|证明)", sentence, re.I,
+            ) and "math" not in found:
+                found["math"] = make_signal_evidence("math", sentence, sentence, segment)
+            if excludes_method(sentence):
+                continue
+            if "procedure" not in found and re.search(
+                r"\b(?:to (?:reproduce|implement) our [^,]+(?=,)|we (?:first |then )?(?:apply|compute|route|"
+                r"schedule|encode|decode|convolve|transform|aggregate)|our [\w-]+ (?:schedules|routes|"
+                r"computes|applies|maps|selects|retrieves|consists))\b|"
+                r"(?:我们|本文)(?:首先|随后|接着|采用|计算|将)", sentence, re.I,
+            ):
+                found["procedure"] = make_signal_evidence("procedure", sentence, sentence, segment)
+            if "formula" not in found and has_defined_expression(sentence):
+                quote = sentence
+                if index + 1 < len(sentences) and re.match(r"^(?:where\b|其中)", sentences[index+1], re.I):
+                    quote += " " + sentences[index+1]
+                found["formula"] = make_signal_evidence("formula", quote, quote, segment)
+    return found
 
 
-def extract_baseline_signal(text: str) -> str:
-    normalized = normalize_space(text)
-    if not normalized:
-        return insufficient("摘要/正文未发现 baseline、comparison 或对照方法")
-    patterns = [
-        r"\b[Bb]aselines?\s*(?:include|are|:)\s*([^.;。！？!?]{2,160})",
-        r"\b[Cc]ompared\s+(?:with|against|to)\s+([^.;。！？!?]{2,140})",
-        r"\b[Cc]omparison\s+(?:with|against|to)\s+([^.;。！？!?]{2,140})",
-        r"\b[Oo]utperform(?:s|ed|ing)?\s+([^.;。！？!?]{2,120})",
-        r"\bvs\.?\s+([^.;。！？!?]{2,100})",
-    ]
-    for pattern in patterns:
-        match = re.search(pattern, normalized)
-        if match:
-            return f"Baseline evidence: {truncate_text(match.group(1), 180)}"
-    return insufficient("未发现 Baseline:, compared with, outperform, vs. 或 comparison 等对照信号")
-
-
-def find_sentence(text: str, markers: list[str]) -> str:
-    for sentence in split_sentences(text):
-        lower = sentence.lower()
-        if any(marker.lower() in lower for marker in markers):
-            return truncate_text(sentence)
-    return ""
+def has_defined_expression(sentence: str) -> bool:
+    if not re.search(r"\b(?:define[ds]?|denote[sd]?|objective|loss|equation|where|given by)\b|定义|其中|损失", sentence, re.I):
+        return False
+    # An equality in a settings table (batch size = 16) is not a definition.
+    return bool(re.search(
+        r"(?<!\w)(?:[A-Za-zΑ-ω](?:_\w+)?|\\[a-z]+)(?:\([^)]{1,48}\))?\s*(?:=|:=|≔|≤|≥)\s*"
+        r"(?:[A-Za-zΑ-ω\\∑√∫|({]|[-.\d ]+[*×/+\-^])", sentence,
+    ))
 
 
 def split_sentences(text: str) -> list[str]:
-    normalized = normalize_space(text)
-    if not normalized:
-        return []
-    sentences = re.split(r"(?<=[.!?。！？])\s+", normalized)
-    return [sentence.strip() for sentence in sentences if sentence.strip()]
-
-
-def truncate_text(value: str, limit: int = 260) -> str:
-    normalized = normalize_space(value)
-    if len(normalized) <= limit:
-        return normalized
-    return f"{normalized[: limit - 3]}..."
-
-
-def insufficient(reason: str) -> str:
-    return f"{INSUFFICIENT_PREFIX}：{reason}。"
+    return evidence_sentences(normalize_space(text))
 
 
 def has_signal(value: str) -> bool:
@@ -1712,13 +1358,6 @@ def has_verified_signals(signals: PaperSignals, *fields: str) -> bool:
         and evidence.availability == "verified"
         and not evidence.validation_errors
         for field_name in fields
-    )
-
-
-def has_any_verified_signal(signals: PaperSignals) -> bool:
-    return any(
-        evidence.availability == "verified" and not evidence.validation_errors
-        for evidence in signals.signal_evidence.values()
     )
 
 
@@ -1739,110 +1378,6 @@ def academic_signal_text(value: str) -> str:
     ).strip()
 
 
-def primary_metric_text(value: str) -> str:
-    metrics = [item.strip() for item in academic_signal_text(value).split(",") if item.strip()]
-    for preferred in [
-        "task success rate",
-        "grounding accuracy",
-        "hallucination rate",
-        "accuracy",
-        "F1",
-    ]:
-        if any(metric.lower() == preferred.lower() for metric in metrics):
-            return preferred
-    return metrics[0] if metrics else ""
-
-
-def build_research_problem_section(
-    title: str,
-    year: str,
-    venue: str,
-    signals: PaperSignals,
-    context: str,
-) -> str:
-    task = academic_signal_text(signals.task) or title
-    method = academic_signal_text(signals.method)
-    claim = academic_signal_text(signals.claim)
-    paragraphs = [
-        f"`{title}`（{year}，{venue}）研究 `{task}`。",
-    ]
-    if method:
-        paragraphs.append(f"论文提出的核心方案是：{method}")
-    if claim:
-        paragraphs.append(f"作者报告的主要结论是：{claim}")
-    elif context:
-        paragraphs.append(f"已定位的研究背景为：{summarize_context(context)}")
-    return "\n\n".join(paragraphs)
-
-
-def build_prior_work_section(signals: PaperSignals) -> str:
-    prior_limitation = academic_signal_text(signals.prior_work_limitation)
-    own_limitation = academic_signal_text(signals.limitation)
-    dataset = academic_signal_text(signals.dataset)
-    metric = primary_metric_text(signals.metric)
-    baseline = academic_signal_text(signals.baseline)
-    paragraphs: list[str] = []
-    if prior_limitation:
-        paragraphs.append(f"已有工作的关键不足是：{prior_limitation}")
-    if dataset and metric:
-        experiment = f"论文在 `{dataset}` 上使用 `{metric}` 评估"
-        if baseline:
-            experiment += f"，对照 `{baseline}`"
-        paragraphs.append(f"{experiment}。")
-    if own_limitation:
-        paragraphs.append(f"作者明确留下的后续边界是：{own_limitation}")
-    return "\n\n".join(paragraphs)
-
-
-def build_author_reasoning_section(signals: PaperSignals) -> str:
-    task = academic_signal_text(signals.task)
-    method = academic_signal_text(signals.method)
-    claim = academic_signal_text(signals.claim)
-    prior_limitation = academic_signal_text(signals.prior_work_limitation)
-    if not method or not has_verified_signals(signals, "method"):
-        return ""
-    starting_point = prior_limitation or f"`{task}` 中尚未被稳定解决的流程问题"
-    ending = f"，并以“{claim}”作为待验证结果" if claim else ""
-    return (
-        "推断性重建（非作者原话）：研究者先识别到"
-        f"“{starting_point}”；随后把这一问题转化为可操作的方法设计——{method}{ending}。"
-        "这条路径只用于解释问题、机制与实验之间的关系，最终仍应以原文论证顺序为准。"
-    )
-
-
-def build_intuition_section(signals: PaperSignals) -> str:
-    task = academic_signal_text(signals.task)
-    method = academic_signal_text(signals.method)
-    dataset = academic_signal_text(signals.dataset)
-    metric = primary_metric_text(signals.metric)
-    baseline = academic_signal_text(signals.baseline)
-    claim = academic_signal_text(signals.claim)
-    if not method or not has_verified_signals(signals, "method"):
-        return ""
-    intuition = f"核心直觉是用 `{method}` 处理 `{task}`"
-    if dataset and metric:
-        intuition += f"，再在 `{dataset}` 上以 `{metric}` 进行检验"
-    if baseline:
-        intuition += f"，并与 `{baseline}` 比较"
-    if claim:
-        intuition += f"，从而验证“{claim}”"
-    return f"{intuition}。"
-
-
-def render_signal_summary(signals: PaperSignals) -> str:
-    locations = ", ".join(
-        f"{field}@{evidence.section or 'unknown'}"
-        + (f":p{evidence.page}" if evidence.page is not None else "")
-        for field, evidence in signals.signal_evidence.items()
-    )
-    return (
-        f"task={signals.task}; method={signals.method}; dataset={signals.dataset}; "
-        f"metric={signals.metric}; baseline={signals.baseline}; claim={signals.claim}; limitation={signals.limitation}; "
-        f"prior_work_limitation={signals.prior_work_limitation}; type={signals.contribution_type}; "
-        f"contribution_evidence={signals.contribution_evidence}; evidence_locations={locations or 'none'}"
-    )
-
-
 def unique_preserve_order(values: list[str]) -> list[str]:
     seen: set[str] = set()
     result: list[str] = []
@@ -1855,253 +1390,142 @@ def unique_preserve_order(values: list[str]) -> list[str]:
     return result
 
 
-def infer_focus(title: str, context: str) -> str:
-    text = f"{title} {context}".lower()
-    if "hallucination" in text or "幻觉" in text:
-        return "vision-language model hallucination 是否能被更细粒度、更证据化地评测"
-    if "agent" in text or "workflow" in text:
-        return "科研 agent 的任务流程是否能被拆解、追踪和可靠复用"
-    if "ground" in text or "evidence" in text or "faithful" in text:
-        return "模型输出是否真正依赖可验证证据，而不是依赖语言先验或数据捷径"
-    if "benchmark" in text or "evaluation" in text:
-        return "现有 benchmark 是否真实测到了目标能力，而不是测到数据偏差或模板捷径"
-    return "论文所定义的 AI 能力或失败模式是否能被清晰建模、测量和验证"
+def build_math_section(signals: PaperSignals) -> str:
+    claim = signals.signal_evidence.get("math")
+    formula = signals.signal_evidence.get("formula")
+    lines = []
+    if claim and (not formula or claim.quote not in formula.quote):
+        origin = "补充文本（未核验）" if claim.source == "user.supplemental_text" else "作者报告（原文）"
+        lines.append(f"{origin}：{claim.quote}")
+    if formula:
+        origin = "补充文本（未核验）" if formula.source == "user.supplemental_text" else "原文"
+        lines.append(f"{origin}公式及适用语境：{formula.quote}")
+        # Only verbalize a complete, unambiguous binary expression. Keep all
+        # variable meanings and scope restrictions in the original quote.
+        binary = re.search(
+            r"(?<![\w+\-*/])([A-Za-zΑ-ω])\s*(?::?=|≔)\s*([A-Za-zΑ-ω])\s*([+\-×])\s*"
+            r"([A-Za-zΑ-ω])(?=\s*(?:[,，]\s*(?:where\b|其中)|[.。]?$))", formula.quote,
+        )
+        if binary and not re.search(r"[\w)]\s*[-+×*/]\s*$", formula.quote[:binary.start()]):
+            result, left, operator, right = binary.groups()
+            relation = {"+": "和", "-": "差", "×": "积"}[operator]
+            lines.append(f"按原式，{result} 是 {left} 与 {right} 的{relation}。")
+        lines.append("这里只展示原文给出的关系，不代表推导或证明已经验证。")
+    else:
+        lines.append("未定位到可核验公式。")
+        if claim:
+            lines.append("上述表述不等同于公式、推导或证明本身。")
+    return "\n".join(lines)
 
 
-def infer_limitation(focus: str) -> str:
-    if "hallucination" in focus or "证据" in focus:
-        return "最终答案正确率无法区分真实视觉理解和偶然猜对"
-    if "benchmark" in focus:
-        return "benchmark 可能混入数据偏差、模板线索和不真实的分布假设"
-    if "agent" in focus:
-        return "只展示最终回答，缺少 plan、tool call、artifact 和失败恢复记录"
-    return "评价目标、实验设置和失败模式之间缺少可验证映射"
+def compose_sections(signals: PaperSignals, level: str, title: str) -> list[PaperCardSection]:
+    """Compose the reading and its source links together, never infer a domain from keywords."""
+    sections = {key: PaperCardSection(key, name, "") for key, name in SECTION_TITLES}
+    if level == "metadata_only":
+        sections["research_problem"].content = f"标题：{title}"
+        return list(sections.values())
 
+    sources = signals.signal_evidence
 
-def infer_weakest_assumption(focus: str) -> str:
-    if "hallucination" in focus or "证据" in focus:
-        return "最脆弱假设：标注或指标能代表模型真实使用的视觉证据。若模型答对但证据链错误，论文的核心判断会被削弱。"
-    if "benchmark" in focus:
-        return "最脆弱假设：benchmark 分布足以代表真实任务分布。若模型只利用模板或数据偏差，结论会高估能力。"
-    if "agent" in focus:
-        return "最脆弱假设：任务流程可被固定 schema 覆盖。若真实科研任务需要频繁改写目标，固定流程会变得僵硬。"
-    return "最脆弱假设：论文定义的评价对象和真实目标能力一致。只要二者错位，实验结论就会变得不可泛化。"
+    def add(key: str, kind: str, content: str, *fields: str) -> None:
+        if not content:
+            return
+        section = sections[key]
+        section.content = content
+        section.evidence_fields = [field for field in fields if field in sources]
+        if section.evidence_fields and all(
+            ref.source not in {"user.supplemental_text", "metadata.title"}
+            for field in section.evidence_fields for ref in sources[field].evidence_refs
+        ):
+            section.kind = kind
 
+    def report(key: str, kind: str, labels: dict[str, str]) -> None:
+        lines = []
+        seen = set()
+        for field, label in labels.items():
+            if field not in sources:
+                continue
+            source = sources[field]
+            for ref in source.evidence_refs:
+                if not ref.quote or ref.quote in seen:
+                    continue
+                seen.add(ref.quote)
+                if ref.source == "user.supplemental_text":
+                    lines.append(f"补充材料（未核验）：{ref.quote}")
+                    continue
+                prefix = {
+                    "metadata.title": "标题",
+                    "metadata.abstract": "摘要",
+                    "pdf.full_text": "正文",
+                }[ref.source]
+                lines.append(f"{label}（{prefix}）：{ref.quote}")
+        add(key, kind, "\n".join(lines), *labels)
 
-def build_method_pipeline_section(signals: PaperSignals) -> str:
-    task = academic_signal_text(signals.task)
+    report("research_problem", "author_report", {"task": "研究对象", "contribution": "作者描述的工作"})
+    report("prior_work", "prior_work", {"prior_work_limitation": "论文对已有工作的评价"})
+    report("method_pipeline", "author_report", {"procedure": "操作步骤", "method": "方法表述"})
+    add("math_theory", "author_report", build_math_section(signals), "math", "formula")
+    report("experiment_logic", "author_report", {
+        "dataset": "评测材料", "metric": "评估指标", "baseline": "对照设置", "claim": "作者报告的结果",
+    })
+    report("takeaways", "author_report", {"claim": "主要结果", "limitation": "作者说明的限制"})
+
+    if level != "full_text":
+        return list(sections.values())
+
+    # Suggestions require their own supporting facts. They are not input to
+    # the signal extractor and cannot authorize downstream evidence.
     method = academic_signal_text(signals.method)
-    dataset = academic_signal_text(signals.dataset)
-    metric = primary_metric_text(signals.metric)
-    baseline = academic_signal_text(signals.baseline)
+    metric, dataset = signals.metric, signals.dataset
     claim = academic_signal_text(signals.claim)
-    if not method or not has_verified_signals(signals, "method"):
-        return ""
-    input_text = f"`{dataset}` 中面向 `{task}` 的任务实例" if dataset else f"面向 `{task}` 的任务实例"
-    output_parts = []
-    if metric:
-        output_parts.append(f"用 `{metric}` 评价结果")
-    if baseline:
-        output_parts.append(f"与 `{baseline}` 对照")
-    if claim:
-        output_parts.append(f"检验“{claim}”")
-    output_text = "，".join(output_parts) or "输出论文定义的任务结果"
-    return (
-        f"输入：{input_text}。\n"
-        f"处理：{method}\n"
-        f"输出与验证：{output_text}。"
-    )
+    if has_verified_signals(signals, "prior_work_limitation"):
+        add("author_reasoning", "inference",
+            f"依据（论文对已有工作的评价）：{sources['prior_work_limitation'].quote}\n"
+            "系统推断：这一限制可能是研究出发点。待检验：在所述条件下能否复现该问题，"
+            "以及作者是否在动机段明确建立了这种联系。",
+            "prior_work_limitation")
+    if has_verified_signals(signals, "method", "procedure", "metric"):
+        add("intuition", "inference",
+            f"系统推断：可把这一操作作为影响指标的候选因素：{sources['procedure'].quote}\n"
+            f"待检验：固定输入，比较保留与替换该操作时的 {metric}；差异不稳定则不支持该解释。",
+            "method", "procedure", "metric")
+    if has_verified_signals(signals, "dataset", "metric", "claim"):
+        add("weakest_assumption", "inference",
+            f"推断性弱假设：作者报告的结果「{claim}」在 {dataset} 的不同样本上仍可观察到。\n"
+            f"待检验：固定评估流程，分组报告 {metric}；若结果只出现在某一组，不应外推。",
+            "claim", "dataset", "metric")
+        add("counterexample", "proposal",
+            f"建议实验：在 {dataset} 中寻找不符合「{claim}」的样本，保留输入与逐例 {metric}。"
+            "先核对是否满足原实验条件，再判断这些样本能否反驳该主张。",
+            "claim", "dataset", "metric")
+        if has_verified_signals(signals, "limitation"):
+            add("follow_up", "proposal",
+                f"建议实验：以原文限制「{sources['limitation'].quote}」为分组依据，"
+                f"对照 {dataset} 的原评测条件，检查 {metric} 所反映的结果是否仍成立。",
+                "limitation", "dataset", "metric", "claim")
+        if has_verified_signals(signals, "baseline", "method") and signals.contribution_type != "survey":
+            add("minimal_reproduction", "proposal",
+                "建议实验（未执行）\n状态：可进入最小复现设计\n"
+                f"待检验主张：{claim}\n最小数据：{dataset}\n"
+                f"对照方法：{academic_signal_text(signals.baseline)}\n评价指标：{metric}\n"
+                f"待复核方法：{method}\n"
+                "先核对论文的数据划分、运行配置和指标定义；未定位的参数不得猜填。"
+                "算力和一周内能否完成尚待确认。\n在相同样本上运行方法与对照，"
+                "结果符合原主张才算支持，方向相反则不支持；条件不匹配时暂不判定。",
+                "method", "claim", "dataset", "metric", "baseline")
+    return list(sections.values())
 
 
-def build_experiment_logic_section(signals: PaperSignals) -> str:
-    if signals.contribution_type == "survey":
-        if not has_any_verified_signal(signals):
-            return ""
-        return (
-            "这篇论文更像 survey/review，不适合按方法论文写“复现实验”。"
-            "实验层面应改为验证它的文献图谱是否完整：它覆盖了哪些范式，遗漏了哪些近三年关键 baseline，"
-            "以及分类轴是否能帮助研究者定位真实 gap。"
-        )
-    task = academic_signal_text(signals.task)
-    claim = academic_signal_text(signals.claim)
-    dataset = academic_signal_text(signals.dataset)
-    metric = primary_metric_text(signals.metric)
-    baseline = academic_signal_text(signals.baseline)
-    missing = [
-        field
-        for field, value in [
-            ("claim", claim),
-            ("dataset", dataset),
-            ("metric", metric),
-            ("baseline", baseline),
-        ]
-        if not value
-    ]
-    if missing or not has_verified_signals(signals, "claim", "dataset", "metric", "baseline"):
-        return ""
-    return (
-        f"研究问题：`{task}` 是否被所提方法真正改善。\n"
-        f"实验设置：在 `{dataset}` 上使用 `{metric}`，并与 `{baseline}` 对照。\n"
-        f"待验证主张：{claim}\n"
-        "判断标准：结果应在主要对照、不同任务难度或消融设置下保持一致，且提升不能仅由样本选择或评测设置造成。"
-    )
-
-
-def build_takeaways_section(signals: PaperSignals, focus: str) -> str:
-    if signals.contribution_type == "survey":
-        if not has_any_verified_signal(signals):
-            return ""
-        return (
-            "Take-away 不是复现某个模型，而是提取它的文献组织价值：它如何划分问题空间、哪些范式被认为重要、"
-            "哪些失败模式仍未解决。读这类论文时要特别检查 survey 的覆盖面和分类轴是否有明确纳入规则。"
-        )
-    task = academic_signal_text(signals.task)
-    method = academic_signal_text(signals.method)
-    dataset = academic_signal_text(signals.dataset)
-    metric = primary_metric_text(signals.metric)
-    baseline = academic_signal_text(signals.baseline)
-    claim = academic_signal_text(signals.claim)
-    missing = [
-        name
-        for name, value in [
-            ("method", method),
-            ("claim", claim),
-            ("dataset", dataset),
-            ("metric", metric),
-        ]
-        if not value
-    ]
-    if missing or not has_verified_signals(signals, "method", "claim", "dataset", "metric"):
-        return ""
-    return (
-        f"任务：`{task}`。\n"
-        f"方法：{method}\n"
-        f"主要结论：{claim}\n"
-        f"实验锚点：`{dataset}`、`{metric}`"
-        + (f"、对照 `{baseline}`。" if baseline else "。")
-        + f"\n研究迁移时，应围绕 `{focus}` 检查结论的适用边界，而不是只复述平均指标。"
-    )
-
-
-def build_weakest_assumption(focus: str, signals: PaperSignals) -> str:
-    claim = academic_signal_text(signals.claim)
-    dataset = academic_signal_text(signals.dataset)
-    metric = primary_metric_text(signals.metric)
-    limitation = academic_signal_text(signals.limitation)
-    missing = [name for name, value in [("claim", claim), ("dataset", dataset), ("metric", metric)] if not value]
-    if not missing and has_verified_signals(signals, "claim", "dataset", "metric"):
-        if not limitation:
-            return (
-                f"推断性弱假设（作者未明确陈述 limitation）：`{metric}` 在 `{dataset}` 上"
-                f"足以支持“{claim}”。若该指标受样本选择、任务分布或评测协议影响，核心主张会被削弱。"
-                "这是由 claim + dataset + metric 原文信号推出的待验证假设，不是作者已经承认的局限。"
-            )
-        return (
-            f"推断性弱假设：作者指出“{limitation}”。这可能使 `{metric}` 在 `{dataset}` 上"
-            f"不足以支持“{claim}”，仍需结合对应实验和失败案例复核。"
-        )
-    return ""
-
-
-def build_math_section(focus: str, signals: PaperSignals) -> str:
-    task = academic_signal_text(signals.task)
-    method = academic_signal_text(signals.method)
-    metric = primary_metric_text(signals.metric)
-    claim = academic_signal_text(signals.claim)
-    verified_method = bool(method) and has_verified_signals(signals, "method")
-    verified_evaluation = bool(task and metric and claim) and has_verified_signals(
-        signals,
-        "task",
-        "metric",
-        "claim",
-    )
-    if not verified_method and not verified_evaluation:
-        return ""
-    if "agent" in focus and verified_method:
-        return (
-            f"这项工作以系统流程为核心，未把贡献建立在新的损失函数或定理上。可将 `{task}` 表示为状态转移："
-            "历史任务轨迹 → 结构化程序性记忆 → 按任务或子任务检索 → 分配给协调器与任务智能体 → 执行并评价。"
-            f"方法机制是：{method}"
-            + (f" 主要实验量化指标为 `{metric}`。" if metric else "")
-        )
-    if verified_evaluation and (
-        "hallucination" in focus or "证据" in focus or "benchmark" in focus or metric
-    ):
-        return (
-            f"理论上先把论文目标拆成三个变量：任务对象 `{task}`、评价指标 `{metric}`、核心 claim `{claim}`。"
-            "0 基础可以这样理解：平均准确率像总成绩，证据一致性、failure rate 或分层指标像解题过程；"
-            "总成绩高但过程错，说明模型能力判断不可靠。若论文有公式，重点检查公式是否真的对应它声称要测的能力。"
-        )
-    return ""
-
-
-def build_minimal_reproduction(signals: PaperSignals, title: str) -> str:
-    if signals.contribution_type == "survey":
-        if not has_any_verified_signal(signals):
-            return ""
-        return (
-            "这篇论文更像 survey/review，不应作为一周复现实验 anchor。"
-            "更合适的一周任务是：用它的分类轴抽取 10 篇候选方法/benchmark 论文，检查是否遗漏近三年关键 baseline，"
-            "并产出一个可复现论文图谱，而不是复现模型性能。"
-        )
-    claim = academic_signal_text(signals.claim)
-    dataset = academic_signal_text(signals.dataset)
-    metric = primary_metric_text(signals.metric)
-    baseline = academic_signal_text(signals.baseline)
-    missing = [
-        name
-        for name, value in [("claim", claim), ("dataset", dataset), ("metric", metric), ("baseline", baseline)]
-        if not value
-    ]
-    if missing or not has_verified_signals(signals, "claim", "dataset", "metric", "baseline"):
-        return ""
-    return (
-        "状态：可进入最小复现设计\n"
-        f"待检验主张：{claim}\n"
-        f"最小数据：从 `{dataset}` 中抽取与核心现象直接相关的小规模子集。\n"
-        f"对照方法：{baseline}；同时保留一个无机制或 no-op 对照。\n"
-        f"评价指标：记录论文指标 `{metric}`，并增加能够揭示失败模式的辅助指标。\n"
-        "步骤：1）复现输入与环境；2）运行对照；3）运行论文方法；4）按任务难度或失败类型分层统计；5）人工复核代表性失败样本。\n"
-        f"成功标准：在小规模设置下重现 `{title}` 的核心现象，并定位至少一类稳定失败模式。\n"
-        "失败标准：结果高度依赖样本挑选、随机性或未公开设置，无法稳定支持论文主张。"
-    )
-
-
-def build_counterexample(signals: PaperSignals, focus: str) -> str:
-    claim = academic_signal_text(signals.claim)
-    dataset = academic_signal_text(signals.dataset)
-    metric = primary_metric_text(signals.metric)
-    if claim and dataset and metric and has_verified_signals(signals, "claim", "dataset", "metric"):
-        return (
-            f"待检验主张是“{claim}”。围绕 `{dataset}` 构造任务目标不变、但难度、历史轨迹质量或执行环境发生变化的样本，"
-            f"继续用 `{metric}` 评估。若优势在这些设置中消失，可据此界定该主张的泛化边界。"
-        )
-    return ""
-
-
-def build_follow_up_idea(signals: PaperSignals, focus: str) -> str:
-    claim = academic_signal_text(signals.claim)
-    dataset = academic_signal_text(signals.dataset)
-    metric = primary_metric_text(signals.metric)
-    limitation = academic_signal_text(signals.limitation)
-    if (
-        not claim
-        or not dataset
-        or not metric
-        or not has_verified_signals(signals, "claim", "dataset", "metric")
-    ):
-        return ""
-    if not limitation:
-        return (
-            f"Follow-up（待验证推断）：固定原文主张“{claim}”，在 `{dataset}` 中构造"
-            f"分布偏移或关键机制失效的切片，并继续用 `{metric}` 与反例指标联合评估。"
-            "作者未明确陈述 limitation，因此这不是论文结论；第一步必须先验证该失败切片是否稳定存在。"
-        )
-    return (
-        f"Follow-up（推断）：从作者指出的边界“{limitation}”出发，围绕 `{dataset}` 中的“{claim}”"
-        f"设计一个能暴露该限制的评测切片，并继续用 `{metric}` 检查它是否成立。"
-        "这是一条待验证推断，而不是论文已经证明的结论；下一步需要先在原文实验设置内验证该限制是否稳定出现。"
-    )
+def render_section_markdown(section: PaperCardSection, signals: PaperSignals) -> str:
+    labels = {"author_report": "原文报告", "prior_work": "已有工作", "inference": "系统推断",
+              "proposal": "建议实验", "unknown": "未确认"}
+    lines = [f"## {section.title}", "", f"类型：{labels[section.kind]}", "", section.content]
+    for key in section.evidence_fields:
+        evidence = signals.signal_evidence[key]
+        for ref in evidence.evidence_refs:
+            page = f" · p.{ref.page}" if ref.page is not None else ""
+            lines.append(f"- [{key}] {ref.source} · {ref.section}{page} · {evidence.availability}：{ref.quote}")
+    return "\n".join(lines)
 
 
 def render_card_markdown(
@@ -2139,7 +1563,8 @@ def render_card_markdown(
         f"- Missing signals: {', '.join(card.signals.missing_signals) if card.signals.missing_signals else 'none'}",
         "",
     ]
-    sections = [f"## {section.title}\n\n{section.content}" for section in card.sections]
+    header.extend([render_abstract_markdown(card.abstract_presentation), ""])
+    sections = [render_section_markdown(section, card.signals) for section in card.sections]
     return "\n".join(header + sections)
 
 
@@ -2200,14 +1625,6 @@ def render_card_json(
 def paper_slug(title: str) -> str:
     normalized = re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
     return normalized[:64] or "paper"
-
-
-def summarize_context(context: str) -> str:
-    if not context:
-        return "当前只提供了标题或元数据，因此分析会明确标记为基于有限信息的结构化推断。"
-    if len(context) <= 280:
-        return context
-    return f"{context[:277]}..."
 
 
 def normalize_space(value: str) -> str:

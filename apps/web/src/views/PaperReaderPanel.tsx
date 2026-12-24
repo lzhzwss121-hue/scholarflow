@@ -16,16 +16,19 @@ import {
   Target,
 } from "lucide-react";
 import type {
+  ApiAbstractPresentation,
   ApiArtifactSummary,
   ApiDirectionPaperReading,
   ApiDirectionReviewResponse,
   ApiFullTextProvenance,
   ApiPaperCard,
+  ApiPaperCardSection,
   ApiProject,
   ApiSignalEvidence,
 } from "@scholarflow/schemas";
 import type { PaperRow, ViewId } from "../mockData";
 import {
+  normalizeAbstractPresentation,
   normalizeEvidencePack,
   normalizeResearchSight,
   resolvePaperCardForPaper,
@@ -44,6 +47,33 @@ import {
   ProjectSidebar,
   formatArtifactDate,
 } from "./shared/ProductViewRuntime";
+
+// Remember the section, not the paper text. Polling can replace a card with a
+// freshly hydrated object while the reader is still on the same paper.
+function useReaderSection(key: string) {
+  const storageKey = "scholarflow.reader.section:" + key;
+  function restore() {
+    try {
+      const value = Number(window.sessionStorage.getItem(storageKey));
+      return Number.isInteger(value) && value > 0 && value <= 12 ? value : 1;
+    } catch {
+      return 1;
+    }
+  }
+  const [active, setActive] = useState(restore);
+  useEffect(() => {
+    setActive(restore());
+  }, [storageKey]);
+  function select(value: number) {
+    setActive(value);
+    try {
+      window.sessionStorage.setItem(storageKey, String(value));
+    } catch {
+      // In-memory navigation still works if the browser disables storage.
+    }
+  }
+  return [active, select] as const;
+}
 
 export function ProductPaperReaderPanel({
   activeProject,
@@ -90,11 +120,10 @@ export function ProductPaperReaderPanel({
   selectedPaperId: string;
   supplementalInput: string;
 }) {
-  const [activeQuestion, setActiveQuestion] = useState(1);
-
-  useEffect(() => {
-    setActiveQuestion(1);
-  }, [card, selectedPaperId]);
+  const selectedPaper = papers.find((paper) => paper.id === selectedPaperId) ?? papers[0];
+  const [activeQuestion, setActiveQuestion] = useReaderSection(
+    `card:${activeProject?.id}:${selectedPaper?.id || card?.paper_id || card?.id}`,
+  );
 
   const directionReadings = directionReview?.papers ?? [];
   const directionReading = directionReadings.find((reading) => reading.paper.id === directionPaperId) ?? null;
@@ -118,17 +147,16 @@ export function ProductPaperReaderPanel({
     );
   }
 
-  const selectedPaper = papers.find((paper) => paper.id === selectedPaperId) ?? papers[0];
   const cardMatch = resolvePaperCardForPaper(card, directionReview, selectedPaper);
   const displayCard = cardMatch?.card ?? null;
   const cardSections = displayCard?.sections ?? [];
-  const signals = displayCard?.signals;
+  const signals = readerSignals(displayCard);
   const evidenceLevel = displayCard?.evidence_level ?? "metadata_only";
   const evidenceQualification = displayCard?.evidence_qualification;
   const readerTitle = formatReaderTitle(evidenceLevel, Boolean(displayCard));
   const evidenceBoundary = buildEvidenceBoundary(evidenceLevel);
   const missingEvidence = buildMissingEvidenceChecklist(displayCard);
-  const decisionBrief = buildPaperDecisionBrief(displayCard);
+  const decisionBrief = buildPaperDecisionBrief(displayCard, signals);
   const activeQuestionIndex = cardSections.length
     ? Math.min(Math.max(activeQuestion - 1, 0), cardSections.length - 1)
     : -1;
@@ -180,8 +208,6 @@ export function ProductPaperReaderPanel({
     conciseSignal("Metric", signals?.metric),
     conciseSignal("Baseline", signals?.baseline),
   ].filter(Boolean);
-  const selectedSummary = selectedPaper?.abstract || selectedPaper?.relation || "";
-  const selectedSummaryPreview = selectedSummary.length > 560 ? `${selectedSummary.slice(0, 557)}…` : selectedSummary;
 
   return (
     <div className="reader-canvas">
@@ -245,13 +271,13 @@ export function ProductPaperReaderPanel({
             <Sparkles size={23} />
             <div>
               <strong>{displayCard ? `${formatEvidenceLevel(evidenceLevel)}卡片` : "待生成 Paper Card"}</strong>
-              <p>{selectedSummaryPreview || "请先在 Paper Table 选择论文，或粘贴摘要/正文片段后生成 Paper Card。"}</p>
-              {selectedSummary.length > selectedSummaryPreview.length ? (
-                <details className="summary-card-details">
-                  <summary>查看完整摘要</summary>
-                  <p>{selectedSummary}</p>
-                </details>
-              ) : null}
+              {selectedPaper || displayCard ? (
+                <ReaderAbstract
+                  value={displayCard?.abstract_presentation}
+                  paperId={selectedPaper?.id || displayCard?.paper_id}
+                  original={selectedPaper?.abstract}
+                />
+              ) : <p>请先在 Paper Table 选择论文，或粘贴摘要/正文片段后生成 Paper Card。</p>}
               {displayCard?.evidence_level ? (
                 <small>
                   Evidence level: {formatEvidenceLevel(displayCard.evidence_level)} · 来源：
@@ -390,6 +416,7 @@ export function ProductPaperReaderPanel({
               <div>
                 <p className="section-kicker">Deep Paper Card</p>
                 <h2>12 段科研精读</h2>
+                <SectionCoverage sections={cardSections} />
               </div>
               <span>{cardSections.length}/12 已生成</span>
             </div>
@@ -410,7 +437,7 @@ export function ProductPaperReaderPanel({
                           >
                             <span aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
                             <strong>{formatPaperCardSectionTitle(section.title)}</strong>
-                            <Check size={14} aria-hidden="true" />
+                            {section.content.trim() && section.evidence_fields?.length ? <Check size={14} aria-hidden="true" /> : null}
                           </button>
                         </li>
                       );
@@ -429,6 +456,7 @@ export function ProductPaperReaderPanel({
                         Section {String(activeQuestionIndex + 1).padStart(2, "0")} / {cardSections.length}
                       </span>
                       <h3 data-testid="paper-reader-active-section-heading">{formatPaperCardSectionTitle(activeSection.title)}</h3>
+                      <SectionKind section={activeSection} />
                     </header>
 
                     <div className="paper-reader-section-body">
@@ -444,6 +472,12 @@ export function ProductPaperReaderPanel({
                       )}
                     </div>
 
+                    <SectionSources
+                      key={activeSection.id}
+                      section={activeSection}
+                      signals={signals}
+                      verifiedPdf={Boolean(evidenceQualification?.verified && evidenceLevel === "full_text")}
+                    />
                     {activeSectionContent.outline ||
                     activeSectionContent.evidenceGap ||
                     activeSectionContent.verification ? (
@@ -621,18 +655,137 @@ export function ProductPaperReaderPanel({
   );
 }
 
+function ReaderAbstract({ value, paperId, original }: {
+  value?: ApiAbstractPresentation | null;
+  paperId?: string | null;
+  original?: string;
+}) {
+  const summary = normalizeAbstractPresentation(value, paperId, original);
+  const translated = summary.status === "translated_zh";
+  const labels = {
+    original_en: "英文原文 · 未翻译",
+    original_zh: "中文原文",
+    original_other: "摘要原文 · 未翻译",
+    unavailable: "摘要不可用",
+    translated_zh: "中文译文 · 仅供阅读",
+  };
+  const long = summary.text.length > 560;
+  const note = summary.note.replace(/^(英文原文，未翻译。|中文原文，未调用翻译。|摘要原文，未翻译。)/, "");
+  return (
+    <section className="reader-abstract" aria-label="paper abstract">
+      <h3>{labels[summary.status]}</h3>
+      {summary.text ? <p>{long ? `${summary.text.slice(0, 557)}…` : summary.text}</p> : null}
+      {long ? (
+        <details className="summary-card-details">
+          <summary>{translated ? "查看完整译文" : "查看完整摘要"}</summary>
+          <p>{summary.text}</p>
+        </details>
+      ) : null}
+      {translated ? (
+        <details className="summary-card-details">
+          <summary>查看原文 · {summary.source_id}</summary>
+          <p>{summary.original}</p>
+        </details>
+      ) : null}
+      {note ? <small>{note}</small> : null}
+      {summary.external_data_sent ?
+        <small>已发送摘要至 {summary.provider} · {summary.model}</small> : null}
+    </section>
+  );
+}
+
+function SectionCoverage({ sections }: { sections: ApiPaperCardSection[] }) {
+  if (!sections.length) return null;
+  const filled = sections.filter(section => section.content.trim()).length;
+  return <small className="paper-section-kind">目录含 {sections.length} 节，{filled} 节有内容</small>;
+}
+
+function SectionKind({ section }: { section: ApiPaperCardSection }) {
+  const labels = {
+    author_report: "作者报告",
+    prior_work: "已有工作",
+    inference: "系统推断 · 待检验",
+    proposal: "建议实验 · 尚未执行",
+    unknown: "未标注来源类型",
+  };
+  return <small className="paper-section-kind">{labels[section.kind ?? "unknown"]}</small>;
+}
+
+function SectionSources({ section, signals, verifiedPdf }: {
+  section: ApiPaperCardSection;
+  signals: ApiPaperCard["signals"];
+  verifiedPdf: boolean;
+}) {
+  const references = (section.evidence_fields ?? []).flatMap((field) => {
+    const evidence = signals?.signal_evidence?.[field];
+    if (!evidence || evidence.field !== field || evidence.availability === "missing" ||
+        evidence.availability === "invalid" || evidence.validation_errors?.length) return [];
+    const refs = evidence.evidence_refs?.length ? evidence.evidence_refs : [evidence];
+    return refs.flatMap((ref) => {
+      if (!ref.quote?.trim() || ref.validation_errors?.length) return [];
+      const label = ref.source === "metadata.title" ? "题名" :
+        ref.source === "metadata.abstract" ? "摘要" :
+        ref.source === "user.supplemental_text" ? "用户补充文本" :
+        ref.source === "pdf.full_text" && verifiedPdf ? "已验证 PDF 全文" : "";
+      if (!label) return [];
+      const page = ref.source === "pdf.full_text" && ref.page ? `p.${ref.page}` : "";
+      const location = [label, ref.source, ref.section, page].filter(Boolean).join(" · ");
+      return [{ location, quote: ref.quote }];
+    });
+  });
+  const unique = [...new Map(references.map(ref => [ref.location + "\n" + ref.quote, ref])).values()];
+  if (!unique.length) {
+    return section.evidence_fields?.length
+      ? <small className="paper-section-kind">当前记录未保留可核对的原文，请重新生成卡片。</small> : null;
+  }
+  return (
+    <details className="paper-reader-section-notes paper-section-sources" aria-label="section sources">
+      <summary>查看本节原文 · {unique.length} 处</summary>
+      {unique.map(({ location, quote }, index) => (
+        <figure key={index}>
+          <figcaption>{location}</figcaption>
+          <blockquote>{quote}</blockquote>
+        </figure>
+      ))}
+    </details>
+  );
+}
+
+function readerSignals(card: ApiDirectionPaperReading | ApiPaperCard | null): ApiPaperCard["signals"] {
+  const signals = card?.signals;
+  if (!card || !signals?.signal_evidence) return signals;
+  const paperId = "paper" in card ? card.paper.id : card.paper_id;
+  const verified = (
+    card?.evidence_level === "full_text" && card.evidence_qualification?.level === "full_text" &&
+    card.evidence_qualification.verified
+  );
+  // Old records can claim PDF sources even after the card itself was downgraded.
+  return {
+    ...signals,
+    signal_evidence: Object.fromEntries(Object.entries(signals.signal_evidence).map(([field, evidence]) => {
+      const invalid = [evidence, ...(evidence.evidence_refs ?? [])].some(ref =>
+        (ref.paper_id && ref.paper_id !== paperId) || (!verified && ref.source === "pdf.full_text"),
+      );
+      if (!invalid) {
+        return [field, evidence];
+      }
+      return [field, { ...evidence, availability: "invalid" as const }];
+    })),
+  };
+}
+
 function classifySignalEvidence(
   evidence: ApiSignalEvidence | undefined,
 ): { label: string; status: "full_text" | "supplemental_text" | "abstract_only" | "missing" | "invalid" } {
   if (!evidence || evidence.availability === "missing") {
     return { label: "缺失", status: "missing" };
   }
-  if (evidence.availability === "invalid" || evidence.validation_errors.length > 0) {
+  if (evidence.availability === "invalid" || evidence.validation_errors?.length) {
     return { label: "异常", status: "invalid" };
   }
   const refs = evidence.evidence_refs?.length ? evidence.evidence_refs : [evidence];
   const allFullText = refs.every(
-    (ref) => ref.source === "pdf.full_text" && ref.validation_errors.length === 0,
+    (ref) => ref.source === "pdf.full_text" && !ref.validation_errors?.length,
   );
   if (allFullText && evidence.availability !== "partial") {
     return { label: "全文", status: "full_text" };
@@ -640,7 +793,13 @@ function classifySignalEvidence(
   if (refs.some((ref) => ref.source === "user.supplemental_text")) {
     return { label: "补充文本", status: "supplemental_text" };
   }
-  return { label: "摘要", status: "abstract_only" };
+  if (refs.every((ref) => ref.source === "metadata.title")) {
+    return { label: "仅题名", status: "missing" };
+  }
+  if (refs.every((ref) => ref.source === "metadata.abstract")) {
+    return { label: "摘要", status: "abstract_only" };
+  }
+  return { label: "来源待核对", status: "invalid" };
 }
 
 function PaperSignalDetail({
@@ -665,7 +824,7 @@ function PaperSignalDetail({
   );
 }
 
-function buildPaperDecisionBrief(card: ApiPaperCard | null): {
+function buildPaperDecisionBrief(card: ApiPaperCard | null, signals: ApiPaperCard["signals"]): {
   readiness: "ready" | "partial" | "blocked";
   label: string;
   items: Array<{
@@ -677,7 +836,6 @@ function buildPaperDecisionBrief(card: ApiPaperCard | null): {
   nextAction: string;
   evidence: Array<{ label: string; location: string }>;
 } {
-  const signals = card?.signals;
   const useful = (value: string | undefined, fallback: string) => {
     return formatResearchSignal(value, fallback);
   };
@@ -901,6 +1059,7 @@ function mergeDirectionReadingWithPaperCard(
   }
   return {
     ...reading,
+    abstract_presentation: card.abstract_presentation ?? reading.abstract_presentation,
     artifact_id: card.artifact_id ?? reading.artifact_id,
     artifact_title: card.source_artifact_title ?? reading.artifact_title,
     evidence_level: card.evidence_level ?? reading.evidence_level,
@@ -1240,8 +1399,10 @@ function DirectionPaperDetail({
   onPdfUpload: (paperId: string, file: File) => void;
   reading: ApiDirectionPaperReading;
 }) {
-  const [activeSectionNumber, setActiveSectionNumber] = useState(1);
-  const signals = reading.signals;
+  const [activeSectionNumber, setActiveSectionNumber] = useReaderSection(
+    `direction:${reading.paper.project_id}:${reading.paper.id}`,
+  );
+  const signals = readerSignals(reading);
   const missingSignals = signals?.missing_signals ?? [];
   const evidenceBoundary = buildEvidenceBoundary(reading.evidence_level);
   const missingEvidence = [
@@ -1258,10 +1419,6 @@ function DirectionPaperDetail({
   const critiqueEvidence = new Map(
     (researchSight.critique_evidence ?? []).map((item) => [item.field, item]),
   );
-
-  useEffect(() => {
-    setActiveSectionNumber(1);
-  }, [reading.paper?.id]);
 
   const renderCritiqueEvidence = (field: string) => {
     const evidence = critiqueEvidence.get(field);
@@ -1309,9 +1466,7 @@ function DirectionPaperDetail({
       </section>
 
       <article className="direction-abstract">
-        <h3>摘要中文内容</h3>
-        <small>Evidence level: {formatEvidenceLevel(reading.evidence_level ?? "metadata_only")}</small>
-        <p>{reading.abstract_translation}</p>
+        <ReaderAbstract value={reading.abstract_presentation} paperId={reading.paper.id} original={reading.paper.abstract} />
       </article>
 
       <FullTextProvenanceStatus
@@ -1482,6 +1637,7 @@ function DirectionPaperDetail({
           <div>
             <p className="section-kicker">Deep Paper Card</p>
             <h2>12 段科研精读</h2>
+            <SectionCoverage sections={sections} />
           </div>
           <span>{sections.length}/12 已生成</span>
         </div>
@@ -1503,7 +1659,7 @@ function DirectionPaperDetail({
                       >
                         <span aria-hidden="true">{String(index + 1).padStart(2, "0")}</span>
                         <strong>{formatPaperCardSectionTitle(section.title)}</strong>
-                        <Check size={14} aria-hidden="true" />
+                        {section.content.trim() && section.evidence_fields?.length ? <Check size={14} aria-hidden="true" /> : null}
                       </button>
                     </li>
                   );
@@ -1528,12 +1684,21 @@ function DirectionPaperDetail({
                   <h3 data-testid={`direction-paper-section-heading-${activeSectionIndex + 1}`}>
                     {formatPaperCardSectionTitle(activeSection.title)}
                   </h3>
+                  <SectionKind section={activeSection} />
                 </header>
                 <div className="paper-reader-section-body direction-active-section-body">
-                  {splitPaperCardSectionParagraphs(activeSection.content).map((paragraph, index) => (
+                  {activeSection.content.trim() ? splitPaperCardSectionParagraphs(activeSection.content).map((paragraph, index) => (
                     <p key={`${activeSection.id}-paragraph-${index}`}>{paragraph}</p>
-                  ))}
+                  )) : (
+                    <div className="paper-reader-section-empty" role="status">本段暂无可定位内容</div>
+                  )}
                 </div>
+                <SectionSources
+                  key={activeSection.id}
+                  section={activeSection}
+                  signals={signals}
+                  verifiedPdf={Boolean(reading.evidence_qualification?.verified && reading.evidence_level === "full_text")}
+                />
                 <footer className="paper-reader-section-nav" aria-label="独立 Paper Card 章节切换">
                   <button
                     disabled={activeSectionIndex <= 0}

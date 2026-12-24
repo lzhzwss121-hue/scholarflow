@@ -283,7 +283,7 @@ export const artifacts: Record<ViewId, ArtifactContent> = {
   "direction-review": {
     title: "direction_review_round_1.md",
     markdown:
-      "# Direction Review Round 1\n\n方向：用户输入的研究方向\n\n- 近三年 10 篇高相关论文\n- 每篇保存摘要中文翻译与 12 条精读内容\n- 推荐 3 篇用户亲自精读\n- 生成方向级总结",
+      "# Direction Review Round 1\n\n方向：用户输入的研究方向\n\n- 近三年 10 篇高相关论文\n- 每篇保存摘要原文、翻译状态与 12 条精读内容\n- 推荐 3 篇用户亲自精读\n- 生成方向级总结",
     json:
       '{\n  "round": 1,\n  "papers": 10,\n  "max_rounds": 3,\n  "total_limit": 30\n}',
     diff:
