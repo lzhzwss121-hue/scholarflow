@@ -73,9 +73,7 @@ export interface components {
         "detail": string;
         "tool": string;
         "status": "done" | "running" | "queued" | "partial" | "blocked" | "failed" | "cancelled";
-        "metrics"?: {
-          [key: string]: unknown;
-        };
+        "metrics"?: components["schemas"]["AgentStepMetrics"];
       };
     "AgentRunStatusResponse": {
         "project_id"?: string;
@@ -107,6 +105,21 @@ export interface components {
         "completed_at"?: string | null;
         "last_heartbeat"?: string;
         "updated_at": string;
+      };
+    "AgentSearchTrace": {
+        "query": string;
+        "queries": Array<string>;
+        "sources": Array<string>;
+        "failed_sources": Array<string>;
+        "fallback_reason": string;
+        "status": "ok" | "partial" | "empty" | "failed" | "blocked";
+        "reason": string;
+        "matched_concepts": Array<string>;
+        "missing_concepts": Array<string>;
+      };
+    "AgentStepMetrics": {
+        "search_trace"?: components["schemas"]["AgentSearchTrace"];
+        [key: string]: unknown;
       };
     "Artifact": {
         "id": string;
@@ -227,6 +240,8 @@ export interface components {
       };
     "DirectionReviewResponse": {
         "direction": string;
+        "memory_direction"?: string;
+        "search_trace"?: components["schemas"]["AgentSearchTrace"] | null;
         "round": number;
         "review_status"?: "complete" | "partial" | "blocked";
         "target_paper_count"?: number;
@@ -834,6 +849,10 @@ export interface components {
         "top_k": number;
         "min_score": number;
         "query_anchor_terms"?: Array<string>;
+        "matched_concepts"?: Array<string>;
+        "missing_concepts"?: Array<string>;
+        "fts_query"?: string;
+        "rejected_by_min_score"?: number;
         "rejected_by_relevance_gate"?: number;
         "rejected_by_evidence_gate"?: number;
         "supporting_hits"?: number;

@@ -2765,6 +2765,32 @@ button {
   word-break: break-word;
 }
 
+.search-diagnostics {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  padding-left: 10px;
+  border-left: 2px solid #c7dee5;
+  color: #526170;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.agent-plan-row .search-diagnostics {
+  margin-top: 8px;
+}
+
+.search-diagnostics summary {
+  color: #174f67;
+  cursor: pointer;
+}
+
+.search-diagnostics ol {
+  margin: 4px 0 0;
+  padding-inline-start: 18px;
+}
+
 .literature-search-panel {
   padding: 18px;
   display: grid;

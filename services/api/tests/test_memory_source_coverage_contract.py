@@ -63,8 +63,10 @@ class MemorySourceCoverageContractTest(unittest.TestCase):
         response = self.query()
         self.assertEqual(response.hits, [])
         self.assertEqual(len(response.source_chunks), 1)
-        self.assertEqual(response.query_coverage["matched_terms"], ["object", "hallucination"])
-        self.assertAlmostEqual(response.query_coverage["coverage"], 2/3, places=4)
+        self.assertEqual(response.query_coverage["anchor_terms"], ["object hallucination", "baseline"])
+        self.assertEqual(response.query_coverage["matched_terms"], ["object hallucination"])
+        self.assertEqual(response.query_coverage["missing_terms"], ["baseline"])
+        self.assertAlmostEqual(response.query_coverage["coverage"], 1/2, places=4)
         self.assertEqual(response.query_coverage["missing_facets"], ["baseline"])
         self.assertEqual(response.query_coverage["covered_facets"], [])
         self.assertEqual(response.query_coverage["facet_status"], "uncovered")
@@ -158,13 +160,23 @@ class MemorySourceCoverageContractTest(unittest.TestCase):
         self.assertEqual(response.query_coverage["covered_facets"], ["dataset", "metric"])
         self.assertEqual(response.query_coverage["missing_facets"], ["baseline"])
         self.assertEqual(response.query_coverage["facet_status"], "partial")
-        self.assertAlmostEqual(response.query_coverage["coverage"], 0.8)
+        self.assertEqual(response.query_coverage["matched_terms"], ["object hallucination", "dataset", "metric"])
+        self.assertAlmostEqual(response.query_coverage["coverage"], 3/4)
         self.assertEqual({claim.facet for claim in response.claims}, {"dataset", "metric"})
         self.assertIn("accuracy", response.answer)
         self.assertIn("POPE", response.answer)
         self.assertNotIn("GeneratedOnly", response.answer)
         self.assertTrue(any("`baseline`" in item for item in response.unanswered_parts))
         self.assert_persisted(response, "partial")
+
+    def test_bilingual_questions_deduplicate_concepts_and_keep_exclusions(self) -> None:
+        self.index("本文提出一个检测物体幻觉的新方法，在自然场景中通过可见证据对齐评估物体的真实性与定位准确性。")
+        self.index(TOPIC + " Evaluation on POPE.", "Second study")
+        for question in ("如何检测物体幻觉？排除 POPE", "detect object hallucination 物体幻觉 excluding POPE"):
+            response = self.query(question)
+            self.assertEqual(response.query_coverage["matched_terms"], ["object hallucination"])
+            self.assertEqual(len(response.source_chunks), 1)
+            self.assertIn("物体幻觉", response.source_chunks[0].text)
 
     def test_no_source_is_blocked_not_queued(self) -> None:
         response = self.query()

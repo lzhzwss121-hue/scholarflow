@@ -13,6 +13,7 @@ import type {
   ApiRagQuoteSpan,
   ApiRagSearchHit,
 } from "@scholarflow/schemas";
+import { ConceptCoverage, searchTerms, searchText } from "./SearchDiagnostics";
 
 export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null }) {
   if (!result) {
@@ -31,7 +32,7 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
     );
   }
 
-  if (result.status === "failed") {
+  if (result.status === "failed" || result.retrieval.status === "failed") {
     return (
       <section className="rag-empty-panel" aria-label="rag answer failed">
         <AlertTriangle size={22} />
@@ -402,7 +403,7 @@ function CitationEvidenceCard({
         ? `p.${citation.page_start}`
         : `pp.${citation.page_start}-${citation.page_end}`;
   const matchStrength = citation.match_strength || inferMatchStrength(citation);
-  const matchedTerms = citation.matched_query_terms ?? [];
+  const matchedTerms = searchTerms(citation.matched_query_terms);
   return (
     <article
       className="rag-evidence-card"
@@ -473,9 +474,16 @@ function RetrievalExplanation({
   compact?: boolean;
 }) {
   const retrieval = result.retrieval;
-  const scientificQuery = retrieval.scientific_query?.trim();
-  const requestedFacets = retrieval.requested_facets ?? [];
-  const answerConstraints = retrieval.answer_constraints ?? [];
+  const scientificQuery = searchText(retrieval.scientific_query);
+  const ftsQuery = searchText(retrieval.fts_query);
+  const queryTerms = searchTerms(retrieval.query_anchor_terms);
+  const requestedFacets = searchTerms(retrieval.requested_facets);
+  const answerConstraints = searchTerms(retrieval.answer_constraints);
+  const filters = [
+    ["低于最低分", retrieval.rejected_by_min_score],
+    ["相关性不足", retrieval.rejected_by_relevance_gate],
+    ["证据不合格", retrieval.rejected_by_evidence_gate],
+  ].flatMap(([label, count]) => typeof count === "number" ? [`${label} ${count}`] : []);
   return (
     <section
       className={compact ? "rag-retrieval-explanation compact" : "rag-retrieval-explanation"}
@@ -484,20 +492,30 @@ function RetrievalExplanation({
       <header>
         <strong>本次检索是怎样得到结果的</strong>
         <span>
-          {retrieval.candidate_chunks} 候选 → {retrieval.rejected_by_relevance_gate ?? 0} 门槛拒绝 →{" "}
-          {retrieval.returned_hits} 返回
+          {typeof retrieval.fts_candidate_chunks === "number"
+            ? `范围内 ${retrieval.candidate_chunks} 段 · FTS 候选 ${retrieval.fts_candidate_chunks} · 有效返回 ${retrieval.returned_hits}`
+            : `${retrieval.candidate_chunks} 候选 → ${retrieval.rejected_by_relevance_gate ?? "未知"} 门槛拒绝 → ${retrieval.returned_hits} 返回`}
         </span>
       </header>
-      {scientificQuery && scientificQuery !== result.question.trim() ? (
+      {scientificQuery ? (
         <p>
           <strong>实际科研检索式：</strong>
           {scientificQuery}
         </p>
       ) : null}
-      {retrieval.query_anchor_terms?.length ? (
+      <div className="search-diagnostics">
+        <ConceptCoverage matched={retrieval.matched_concepts} missing={retrieval.missing_concepts} />
+        {typeof retrieval.fts_candidate_chunks === "number" && filters.length > 0 &&
+          <span>筛除：{filters.join(" · ")}</span>}
+        {ftsQuery && <details>
+          <summary>查看本地 FTS 检索式</summary>
+          <code>{ftsQuery}</code>
+        </details>}
+      </div>
+      {queryTerms.length ? (
         <div className="rag-query-anchor-list">
           <span>问题锚点</span>
-          {retrieval.query_anchor_terms.map((term) => <code key={term}>{term}</code>)}
+          {queryTerms.map((term) => <code key={term}>{term}</code>)}
         </div>
       ) : null}
       {requestedFacets.length ? (

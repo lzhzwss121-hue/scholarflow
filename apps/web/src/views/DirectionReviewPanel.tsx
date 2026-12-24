@@ -14,6 +14,7 @@ import type {
   ApiDirectionReviewRunStatusResponse,
 } from "@scholarflow/schemas";
 import type { ApiStatus } from "../types/workflow";
+import { AgentSearchDetails } from "../components/SearchDiagnostics";
 import {
   formatAcademicText,
   formatEvidenceLevel,
@@ -180,6 +181,7 @@ export function DirectionReviewPanel({
               <span className={`direction-status-badge ${review.review_status}`}>{statusLabel}</span>
             </div>
 
+            {review.search_trace ? <AgentSearchDetails tool="direction_review" trace={review.search_trace} /> : null}
             <div className="direction-metric-strip" aria-label="direction review metrics">
               <div title="read：本轮已完成结构化阅读的强/中相关论文数；分母是本轮目标。">
                 <span>本轮可靠阅读</span>

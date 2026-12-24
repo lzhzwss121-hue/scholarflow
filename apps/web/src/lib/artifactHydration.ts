@@ -708,6 +708,7 @@ function hydrateDirectionReview(items: ApiArtifact[]): ApiDirectionReviewRespons
   return {
     ...(payload as Partial<ApiDirectionReviewResponse>),
     direction: asString(payload.direction),
+    memory_direction: typeof payload.memory_direction === "string" ? payload.memory_direction.trim() : undefined,
     round: asNumber(payload.round, 1),
     review_status: normalizeReviewStatus(payload.review_status),
     target_paper_count: asNumber(payload.target_paper_count, 10),

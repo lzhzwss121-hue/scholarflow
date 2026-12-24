@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type {
   ApiArtifact,
   ApiArtifactSummary,
@@ -111,14 +111,23 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
   const [literatureBusy, setLiteratureBusy] = useState(false);
   const [literatureErrors, setLiteratureErrors] = useState<string[]>([]);
   const [literatureCoverage, setLiteratureCoverage] = useState<RelevanceCoverage>({});
-  const [memoryQuestion, setMemoryQuestion] = useState("这个方向最值得做的一周验证实验是什么？");
+  // Drafts belong to this project and tab, not to a background artifact refresh.
+  const [drafts, setDrafts] = useState<Map<string, { rag?: string; memory?: string }>>(() => new Map());
+  const draft = activeProject && drafts.get(activeProject.id);
   const [memoryTopK, setMemoryTopK] = useState(5);
   const [memoryBusy, setMemoryBusy] = useState(false);
   const [memoryResult, setMemoryResult] = useState<ApiResearchMemoryQueryResponse | null>(null);
   const [memoryMessage, setMemoryMessage] = useState("结构化记忆尚未查询。");
   const [ragBusy, setRagBusy] = useState(false);
   const [ragAnswer, setRagAnswer] = useState<ApiRagAnswerResponse | null>(null);
-  const [ragQuestion, setRagQuestion] = useState("原文中有哪些直接证据支持或反驳这个研究判断？");
+  const ragQuestion = draft?.rag ?? (ragAnswer?.question.trim() || "原文中有哪些直接证据支持或反驳这个研究判断？");
+  const memoryQuestion = draft?.memory ?? (memoryResult?.question.trim() || "这个方向最值得做的一周验证实验是什么？");
+  const currentRagRequested = useRef(false);
+  function updateDraft(field: "rag" | "memory", value: string) {
+    if (!activeProject) return;
+    const id = activeProject.id;
+    setDrafts(previous => new Map(previous).set(id, { ...previous.get(id), [field]: value }));
+  }
   const [ragTopK, setRagTopK] = useState(5);
   const [ragMessage, setRagMessage] = useState("原文 RAG 尚未查询。");
   const [selectedPaperId, setSelectedPaperId] = useState("");
@@ -471,17 +480,13 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     if (restored.memoryResult) {
       setMemoryResult(restored.memoryResult);
       setMemoryMessage(memoryEvidence(restored.memoryResult).summary);
-      if (restored.memoryResult.question.trim()) {
-        setMemoryQuestion(restored.memoryResult.question);
-      }
       setMemoryTopK(restored.memoryResult.top_k);
     }
-    if (restored.ragAnswer) {
+    // A failed request might not write an artifact. Never replace it with an
+    // older successful/refused query fetched while synchronizing project data.
+    if (restored.ragAnswer && !currentRagRequested.current) {
       setRagAnswer(restored.ragAnswer);
       setRagMessage(ragSummary(restored.ragAnswer));
-      if (restored.ragAnswer.question.trim()) {
-        setRagQuestion(restored.ragAnswer.question);
-      }
     }
     if (restored.paperCard) {
       // A refresh can hydrate an older abstract card for the same paper. Do not
@@ -506,6 +511,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     setMemoryResult(null);
     setMemoryBusy(false);
     setMemoryMessage("结构化记忆尚未查询。");
+    currentRagRequested.current = false;
     setRagAnswer(null);
     setRagBusy(false);
     setRagMessage("原文 RAG 尚未查询。");
@@ -900,10 +906,9 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
         projectId,
         {
           question: memoryQuestion,
-          // Query the memory scope that actually produced the persisted cards.
-          // When no review has been restored yet, omit the direction so the API
-          // can use the project's latest/only memory scope safely.
-          direction: directionReview?.direction?.trim() || undefined,
+          // Agent reviews use a task-specific search but write to a stable
+          // memory scope. Manual and older reviews used one key for both.
+          direction: directionReview?.memory_direction?.trim() || directionReview?.direction.trim() || undefined,
           top_k: memoryTopK,
         },
         { signal: guard.signal },
@@ -939,6 +944,9 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
 
     const projectId = activeProject.id;
     const guard = beginRequest("rag");
+    currentRagRequested.current = true;
+    updateDraft("rag", ragQuestion);
+    setRagAnswer(null);
     setRagBusy(true);
     const stopProgress = startOperationMessages(setRagMessage, [
       `原文 RAG: 正在检索最多 ${ragTopK} 个项目内论文 chunk...`,
@@ -1167,9 +1175,9 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     onGeneratePaperCard: handleGeneratePaperCard,
     onLiteratureQueryChange: setLiteratureQuery,
     onLoadArtifact: handleLoadArtifact,
-    onMemoryQuestionChange: setMemoryQuestion,
+    onMemoryQuestionChange: value => updateDraft("memory", value),
     onMemoryTopKChange: setMemoryTopK,
-    onRagQuestionChange: setRagQuestion,
+    onRagQuestionChange: value => updateDraft("rag", value),
     onRagTopKChange: setRagTopK,
     onPaperCardInputChange: setPaperCardInput,
     onPaperPdfUpload: handlePaperPdfUpload,
@@ -1458,7 +1466,7 @@ function buildWorkflowSteps(input: {
 }
 
 function ragSummary(result: ApiRagAnswerResponse): string {
-  if (result.status === "failed") return "原文问答未完成，请检查运行记录。";
+  if (result.status === "failed" || result.retrieval.status === "failed") return "原文问答未完成，请检查运行记录。";
   if (result.status === "no_reliable_hit") return "原文索引没有达到门槛的证据，系统已拒绝生成回答。";
   const count = result.claims.filter((claim) => claim.verification.status === "supported").length;
   return `原文检索命中 ${result.citations.length} 段，当前有 ${count} 条主张通过支持检查。`;

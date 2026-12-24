@@ -292,6 +292,8 @@ export interface ApiDirectionPaperReading {
 export interface ApiDirectionReviewResponse {
     schema_version?: string;
     direction: string;
+    memory_direction?: string;
+    search_trace?: ApiAgentSearchTrace | null;
     round: number;
     review_status: "complete" | "partial" | "blocked";
     target_paper_count: number;
@@ -559,6 +561,10 @@ export interface ApiRagSearchResponse {
     top_k: number;
     min_score: number;
     query_anchor_terms: string[];
+    matched_concepts?: string[];
+    missing_concepts?: string[];
+    fts_query?: string;
+    rejected_by_min_score?: number;
     rejected_by_relevance_gate: number;
     rejected_by_evidence_gate?: number;
     supporting_hits?: number;
@@ -656,6 +662,7 @@ export interface ApiRagEvaluationListResponse {
 }
 export type ApiAgentPlanRequest = ApiSchema<"AgentPlanRequest">;
 export type ApiAgentExecuteRequest = ApiSchema<"AgentExecuteRequest">;
+export type ApiAgentSearchTrace = ApiSchema<"AgentSearchTrace">;
 export type ApiAgentRunStatus = "planned" | "running" | "completed" | "completed_with_warnings" | "partial" | "failed" | "cancelled";
 export interface ApiAgentPlanStep {
     id: string;
@@ -663,7 +670,7 @@ export interface ApiAgentPlanStep {
     detail: string;
     tool: string;
     status: "done" | "running" | "queued" | "partial" | "blocked" | "failed" | "cancelled";
-    metrics?: Record<string, unknown>;
+    metrics?: Record<string, unknown> & { search_trace?: ApiAgentSearchTrace };
 }
 export interface ApiModelCallAudit {
     provider: string;

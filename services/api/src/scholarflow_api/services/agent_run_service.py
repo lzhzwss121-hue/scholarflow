@@ -284,6 +284,25 @@ def agent_run_summary(
     }
 
 
+def _search_status(output: dict, default: str) -> str:
+    status = (output.get("search_trace") or {}).get("status")
+    return {"empty": "blocked", "partial": "partial", "blocked": "blocked", "failed": "error"}.get(status, default)
+
+
+def _search_unavailable_step(
+    steps: list[WorkflowStepState], output: dict, step_id: str, label: str, updated_at: str,
+) -> bool:
+    trace = output.get("search_trace") or {}
+    if trace.get("status") not in {"failed", "blocked"}:
+        return False
+    reason = trace["reason"]
+    steps.append(workflow_step_state(
+        step_id, _search_status(output, "blocked"), label, reason, updated_at,
+        errors=[reason] if trace["status"] == "failed" else [],
+    ))
+    return True
+
+
 def agent_workflow_steps(
     outputs: dict[str, object] | None,
     artifacts: list[dict] | None,
@@ -294,7 +313,9 @@ def agent_workflow_steps(
     steps: list[WorkflowStepState] = []
 
     literature_output = outputs.get("literature_search")
-    if isinstance(literature_output, dict):
+    if isinstance(literature_output, dict) and not _search_unavailable_step(
+        steps, literature_output, "paper-table", "Paper Table", updated_at,
+    ):
         count = int(literature_output.get("paper_count", len(literature_output.get("papers") or [])))
         errors = [
             str(error)
@@ -316,11 +337,7 @@ def agent_workflow_steps(
         steps.append(
             workflow_step_state(
                 step_id="paper-table",
-                status=literature_step_status(
-                    count,
-                    errors,
-                    coverage,
-                ),
+                status=_search_status(literature_output, literature_step_status(count, errors, coverage)),
                 label="Paper Table",
                 summary=(
                     f"{coverage.get('candidate_count', count)} "
@@ -343,7 +360,9 @@ def agent_workflow_steps(
         )
 
     direction_output = outputs.get("direction_review")
-    if isinstance(direction_output, dict):
+    if isinstance(direction_output, dict) and not _search_unavailable_step(
+        steps, direction_output, "direction-review", "Direction Review", updated_at,
+    ):
         review_status = str(
             direction_output.get("review_status") or "partial"
         )
@@ -360,10 +379,7 @@ def agent_workflow_steps(
         steps.append(
             workflow_step_state(
                 step_id="direction-review",
-                status=direction_step_status(
-                    review_status,
-                    round_read_count,
-                ),
+                status=_search_status(direction_output, direction_step_status(review_status, round_read_count)),
                 label="Direction Review",
                 summary=(
                     f"{review_status}: "
@@ -1474,18 +1490,25 @@ def _attempt_plan_revision(
 
 
 def _evidence_status(outputs: dict) -> str:
+    unavailable = next((
+        trace["status"] for tool in ("direction_review", "literature_search")
+        if (trace := (outputs.get(tool) or {}).get("search_trace"))
+        and trace.get("status") in {"failed", "blocked"}
+    ), None)
     memory = outputs.get("research_memory_query")
     if isinstance(memory, dict):
         status = memory.get("reliability_status")
         if (status in {"no_reliable_hit", "no_memory"} or memory.get("answer_status") == "blocked"
                 or memory.get("tool_result_status") in {"blocked", "retryable_error", "fatal_error"}):
-            return "no_reliable_hit"
+            return unavailable or "no_reliable_hit"
         if (memory.get("hit_count") or memory.get("memory_hit_count") or memory.get("raw_chunk_count")):
             return "partial" if memory.get("answer_status") == "partial" else str(status or "unknown")
-        return "no_reliable_hit"
+        return unavailable or "no_reliable_hit"
     direction = outputs.get("direction_review")
     if isinstance(direction, dict) and int(direction.get("relevant_read_count") or 0) > 0:
         return "relevant_readings" if direction.get("review_status") == "complete" else "partial"
+    if unavailable:
+        return unavailable
     if direction or "literature_search" in outputs:
         return "no_reliable_hit"
     return "not_run"

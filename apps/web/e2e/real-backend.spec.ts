@@ -109,7 +109,14 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
   await page.goto("/#paper-memory");
   const ragQuestion = page.getByLabel("原文 RAG 问题");
   await ragQuestion.fill("Set5 的 PSNR 是多少？");
+  const answered = page.waitForResponse(r => r.url().endsWith("/rag-answer") && r.request().method() === "POST");
   await page.getByRole("button", { name: "检索原文并回答" }).click();
+  const { retrieval } = await (await answered).json();
+  expect(retrieval.fts_candidate_chunks).toBeGreaterThan(0);
+  expect(retrieval.matched_concepts.length).toBeGreaterThan(0);
+  const explanation = page.getByLabel("rag retrieval explanation");
+  await expect(explanation).toContainText(`命中概念：${retrieval.matched_concepts.join("、")}`);
+  await expect(explanation).toContainText(`FTS 候选 ${retrieval.fts_candidate_chunks}`);
   await expect(page.locator(".rag-answer-body")).toContainText("Set5 PSNR is 32.4 dB.");
   await expect(page.locator(".rag-answer-body")).not.toContainText("graphics processor");
   await expect(page.getByLabel("rag answer dimensions")).toContainText("事实正确性未知");
@@ -126,6 +133,9 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
   await expect(memoryPanel.locator(".memory-stat-grid")).toHaveText(counts, { useInnerText: true });
   await expect(memoryPanel.getByLabel("memory synthesized claims")).toContainText("Baseline B");
   await expect(excerpt.first()).toHaveText("Set5 PSNR is 32.4 dB.");
+  await expect(explanation).toContainText(`命中概念：${retrieval.matched_concepts.join("、")}`);
+  await explanation.locator("summary").click();
+  await expect(explanation.locator("details code")).toHaveText(retrieval.fts_query);
   await expect(page.getByLabel("rag answer dimensions")).toContainText("主张忠实性100%");
 
   await ragQuestion.fill("What is the orbital period of a planet in the Kepler-999 system?");
@@ -205,12 +215,20 @@ test("real worker publishes one bound Agent report and reload does not replay it
   expect(status.artifact.content_markdown).toContain("Missing execution fields: anchor");
   expect(status.artifact.content_markdown).toContain(`Evidence: ${evidence_status} · Experiment readiness: ${experiment_status}`);
   const beforeReload = polls;
+  const search = report.tool_outputs.literature_search.search_trace;
+  expect(search.query).toMatch(/hallucination/i);
+  expect(search.queries.length).toBeGreaterThan(0);
   for (const reload of [false, true]) {
     if (reload) await page.reload();
     await expect(panel.getByTestId("agent-report")).toHaveText(`最终报告：${status.artifact.title}`);
     await expect(panel.locator(".run-status")).toHaveText(status.status);
     await expect(panel.getByTestId("agent-evidence")).toContainText(evidence_status);
     await expect(panel.getByTestId("agent-experiment")).toContainText(experiment_status);
+    const trace = panel.getByLabel("文献检索记录");
+    await expect(trace).toContainText(`主检索式：${search.query}`);
+    await expect(trace).toContainText("arXiv、OpenAlex");
+    await trace.locator("summary").click();
+    await expect(trace.locator("li")).toHaveText(search.queries);
     await expect(panel.locator(".agent-plan-row")).toHaveCount(status.steps.length);
     for (const [index, step] of status.steps.entries()) {
       await expect(panel.locator(".agent-plan-row").nth(index)).toContainText(`${step.tool} · ${step.status}`);

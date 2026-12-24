@@ -945,6 +945,39 @@ test("paper memory refresh queries the persisted review direction instead of the
   await expect.poll(() => requestedDirection).toBe(persistedDirection);
 });
 
+test("restored Agent review separates search terms from the memory direction and current question", async ({ page }) => {
+  const query = "long document retrieval question answering refusal rate";
+  const memoryDirection = "evidence RAG";
+  const question = "这次长文档评测实际用了哪些数据集？";
+  const saved = {
+    ...artifact, title: "agent_direction_review_round_1.md",
+    content_json: JSON.stringify({
+      ...directionPayload, direction: query, memory_direction: memoryDirection,
+      search_trace: {
+        status: "partial", query, queries: [query], sources: ["openalex"], failed_sources: [],
+        matched_concepts: ["long document"], missing_concepts: ["refusal rate"], reason: "", fallback_reason: "",
+      },
+    }),
+  };
+  await mockReaderProject(page, [saved]);
+  await page.route(`**/projects/${project.id}/research-memory/query`, route => route.fulfill({
+    json: {
+      question, top_k: 5, answer: "当前记忆没有可靠证据回答此问题。", hits: [], total_memories: 1,
+      direction_memory: null, reliability_status: "no_reliable_hit", artifact: saved, warnings: [], workflow_steps: [],
+    },
+  }));
+  await page.goto("/#paper-memory");
+  await page.getByLabel("用户问题").fill(question);
+  const sent = page.waitForRequest(r => r.url().endsWith("/research-memory/query") && r.method() === "POST");
+  await page.getByRole("button", { name: "检索记忆并回答" }).click();
+  expect((await sent).postDataJSON()).toMatchObject({ direction: memoryDirection, question });
+  await page.goto("/#direction-review");
+  const summary = page.getByLabel("direction summary");
+  await expect(summary.getByLabel("方向精读检索记录")).toContainText(`主检索式：${query}`);
+  await expect(summary).toContainText("缺失概念：refusal rate");
+  await expect(summary).not.toContainText(memoryDirection);
+});
+
 test("paper memory prioritizes synthesis and collapses per-paper research notes", async ({ page }) => {
   const memoryPayload = {
     schema_version: "research_memory_answer.v4",

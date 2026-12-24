@@ -14,10 +14,16 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from typing import Any
 
+from scholarflow_api.agent_search_intent import (
+    AgentSearchIntent,
+    allows_query,
+    filter_agent_candidates,
+    object_alias_groups,
+)
 from scholarflow_api.database import get_connection, new_id, utc_now
 from scholarflow_api.gap_identity import paper_aliases, paper_version, source_record_key
 from scholarflow_api.integrations.http import open_url
-from scholarflow_api.text_utils import extract_terms, score_term_overlap
+from scholarflow_api.text_utils import count_term_occurrences, extract_terms, score_term_overlap
 
 try:
     import certifi
@@ -224,39 +230,61 @@ class LiteratureSearchResult:
     papers: list[PaperCandidate]
     errors: list[str]
     relevance_coverage: dict[str, int] = field(default_factory=dict)
+    attempted_queries: list[str] = field(default_factory=list)
+    source_attempts: list[dict[str, str]] = field(default_factory=list)
 
 
-def search_literature(query: str, max_results: int = 12, sources: list[str] | None = None) -> LiteratureSearchResult:
+def search_literature(
+    query: str, max_results: int = 12, sources: list[str] | None = None, *,
+    agent_intent: AgentSearchIntent | None = None,
+) -> LiteratureSearchResult:
     selected_sources = sources or ["arxiv", "openalex"]
     expanded_queries = expand_queries(query)
+    if agent_intent is not None:
+        expanded_queries = [q for q in expanded_queries if allows_query(agent_intent, q)]
     per_query_limit = max(3, min(10, max_results))
     candidates: list[PaperCandidate] = []
     errors: list[str] = []
     source_failures: dict[str, int] = {}
+    attempts: list[dict[str, str]] = []
+
+    def fetch(phrase: str, relaxed: bool = False) -> None:
+        candidates.extend(search_sources_for_query(
+            phrase, per_query_limit, selected_sources, errors, source_failures,
+            relaxed=relaxed, source_attempts=attempts, redact_errors=agent_intent is not None,
+        ))
+
+    def rank() -> RankedPaperSet:
+        result = rank_and_deduplicate_result(candidates, agent_intent.query if agent_intent else query)
+        if agent_intent is not None:
+            eligible = filter_agent_candidates(agent_intent, result.papers)
+            removed = len(result.papers) - len(eligible)
+            result.papers = eligible
+            result.coverage.update(
+                returned_count=len(eligible),
+                filtered_count=result.coverage["filtered_count"] + removed,
+                constraint_filtered_count=removed,
+            )
+        return result
 
     for expanded_query in expanded_queries:
-        candidates.extend(search_sources_for_query(expanded_query, per_query_limit, selected_sources, errors, source_failures))
+        fetch(expanded_query)
 
-    ranked_result = rank_and_deduplicate_result(candidates, query)
+    ranked_result = rank()
     if len(ranked_result.papers) < LOW_RECALL_THRESHOLD:
         relaxed_queries = build_relaxed_queries(query, expanded_queries)
         for relaxed_query in relaxed_queries:
+            if agent_intent is not None and (
+                not allows_query(agent_intent, relaxed_query)
+                or len(relaxed_query.split()) > 6 or agent_intent.required_concepts
+            ):
+                continue
             errors.append(f"query_relaxed:{relaxed_query}: 初始检索召回不足，已自动放宽检索式。")
-            candidates.extend(
-                search_sources_for_query(
-                    relaxed_query,
-                    per_query_limit,
-                    selected_sources,
-                    errors,
-                    source_failures,
-                    relaxed=True,
-                ),
-            )
-            ranked_result = rank_and_deduplicate_result(candidates, query)
+            fetch(relaxed_query, relaxed=True)
+            ranked_result = rank()
             if len(ranked_result.papers) >= LOW_RECALL_THRESHOLD:
                 break
 
-    ranked_result = rank_and_deduplicate_result(candidates, query)
     eligible_count = len(ranked_result.papers)
     visible_papers = ranked_result.papers[:max_results]
     relevance_coverage = {
@@ -278,6 +306,8 @@ def search_literature(query: str, max_results: int = 12, sources: list[str] | No
         papers=visible_papers,
         errors=compact_retrieval_errors(errors),
         relevance_coverage=relevance_coverage,
+        attempted_queries=unique_preserve_order([a["query"] for a in attempts if a["status"] != "skipped"]),
+        source_attempts=attempts,
     )
 
 
@@ -288,51 +318,72 @@ def search_sources_for_query(
     errors: list[str],
     source_failures: dict[str, int] | None = None,
     relaxed: bool = False,
+    *,
+    source_attempts: list[dict[str, str]] | None = None,
+    redact_errors: bool = False,
 ) -> list[PaperCandidate]:
     source_failures = source_failures if source_failures is not None else {}
     candidates: list[PaperCandidate] = []
+
+    def record(source: str, status: str) -> None:
+        if source_attempts is not None:
+            source_attempts.append({"source": source, "query": query, "status": status})
+
+    def failed(source: str, error: Exception) -> None:
+        record(source, "failed")
+        if isinstance(error, SourceDegradedError):
+            record_source_failure(source_failures, source, error.status)
+            if redact_errors:
+                error = SourceDegradedError(source, query, error.status, "检索来源暂时不可用。")
+            errors.append(format_source_degraded_error(error))
+        else:
+            reason = "检索来源请求失败。" if redact_errors else str(error)
+            errors.append(f"{source}:{query}: {reason}")
+
     if "arxiv" in selected_sources:
         if should_skip_source("arxiv", source_failures):
+            record("arxiv", "skipped")
             errors.append(f"arxiv_rate_limited:{query}: arXiv 已在本轮触发限流或临时失败，后续 query 暂停该 source。")
         else:
             source_errors: list[str] = []
             cached = get_cached_retrieval("arxiv", cache_query_key(query, relaxed), per_query_limit)
             if cached is not None:
+                record("arxiv", "cached")
                 cached_papers, cached_errors = cached
                 candidates.extend(cached_papers)
                 errors.append(f"using_cached_results:arxiv:{query}: 使用 24 小时内 SQLite 检索缓存。")
-                errors.extend(cached_errors)
+                if not redact_errors:
+                    errors.extend(cached_errors)
             else:
                 try:
                     papers = search_arxiv(query, per_query_limit, relaxed=relaxed)
                     candidates.extend(papers)
                     save_cached_retrieval("arxiv", cache_query_key(query, relaxed), per_query_limit, papers, source_errors)
-                except SourceDegradedError as error:
-                    record_source_failure(source_failures, error.source, error.status)
-                    errors.append(format_source_degraded_error(error))
-                except Exception as error:  # noqa: BLE001 - preserve API failure detail for timeline/debugging.
-                    errors.append(f"arxiv:{query}: {error}")
+                    record("arxiv", "fetched")
+                except Exception as error:  # noqa: BLE001
+                    failed("arxiv", error)
     if "openalex" in selected_sources:
         if should_skip_source("openalex", source_failures):
+            record("openalex", "skipped")
             errors.append(f"openalex_cooldown:{query}: OpenAlex 已在本轮触发 429/503/504，后续 query 暂停该 source。")
         else:
             source_errors = []
             cached = get_cached_retrieval("openalex", query, per_query_limit)
             if cached is not None:
+                record("openalex", "cached")
                 cached_papers, cached_errors = cached
                 candidates.extend(cached_papers)
                 errors.append(f"using_cached_results:openalex:{query}: 使用 24 小时内 SQLite 检索缓存。")
-                errors.extend(cached_errors)
+                if not redact_errors:
+                    errors.extend(cached_errors)
             else:
                 try:
                     papers = search_openalex(query, per_query_limit)
                     candidates.extend(papers)
                     save_cached_retrieval("openalex", query, per_query_limit, papers, source_errors)
-                except SourceDegradedError as error:
-                    record_source_failure(source_failures, error.source, error.status)
-                    errors.append(format_source_degraded_error(error))
+                    record("openalex", "fetched")
                 except Exception as error:  # noqa: BLE001
-                    errors.append(f"openalex:{query}: {error}")
+                    failed("openalex", error)
     return candidates
 
 
@@ -1242,7 +1293,7 @@ def build_query_intent(query: str) -> QueryIntent:
         force: bool = False,
     ) -> None:
         nonlocal direction_specific_terms
-        if force or any(trigger in lower for trigger in triggers):
+        if force or any(count_term_occurrences(lower, trigger) for trigger in triggers):
             normalized_aliases = {normalize_intent_term(alias) for alias in aliases if normalize_intent_term(alias)}
             groups[name] = normalized_aliases
             terms.update(normalized_aliases)
@@ -1264,7 +1315,7 @@ def build_query_intent(query: str) -> QueryIntent:
 
     add_group(
         "multimodal_vlm",
-        ["多模态", "vision-language", "vision language", "vlm", "mllm", "multimodal", "multi modal"],
+        ["多模态", "vision-language", "vision language", "vlm", "vlms", "lvlm", "mllm", "multimodal", "multi modal"],
         ["multimodal", "multi modal", "vision language", "vision language model", "vlm", "mllm", "large vision language model"],
         role="object",
     )
@@ -1275,8 +1326,19 @@ def build_query_intent(query: str) -> QueryIntent:
         role="object",
     )
     add_group(
+        "refusal",
+        ["拒答", "refusal", "abstention", "abstain"],
+        ["拒答", "refusal", "refusal rate", "abstention", "abstention rate", "abstain"],
+        role="problem",
+    )
+    # "evidence retrieval" and "evidence RAG" name an object, not a
+    # separate requirement to benchmark faithfulness or visual grounding.
+    objects = object_alias_groups(lower)
+    retrieval_object = "evidence_rag" in objects or "evidence_retrieval" in objects
+    add_group(
         "evidence_faithfulness",
-        ["证据", "忠实", "faithful", "faithfulness", "evidence", "grounding", "grounded"],
+        ["忠实", "faithful", "faithfulness", "grounding", "grounded"]
+        + ([] if retrieval_object else ["证据", "evidence"]),
         [
             "evidence",
             "faithfulness",
@@ -1300,9 +1362,11 @@ def build_query_intent(query: str) -> QueryIntent:
     )
     add_group(
         "hallucination",
-        ["幻觉", "hallucination", "hallucinated"],
+        ["幻觉", "hallucination", "hallucinations", "hallucinated"],
         [
             "hallucination",
+            "hallucinations",
+            "幻觉",
             "object hallucination",
             "visual hallucination",
             "hallucination benchmark",
@@ -1316,7 +1380,8 @@ def build_query_intent(query: str) -> QueryIntent:
     add_group(
         "image_restoration",
         ["图像修复", "image restoration", "超分辨率", "super resolution", "super-resolution", "sisr"],
-        ["image restoration", "blind image restoration", "super resolution", "super-resolution", "single image super resolution", "sisr"],
+        ["image restoration", "blind image restoration", "super resolution", "super-resolution",
+         "single image super resolution", "sisr", "图像修复", "超分"],
         role="object",
     )
     add_group(
@@ -1327,7 +1392,7 @@ def build_query_intent(query: str) -> QueryIntent:
     )
     add_group(
         "evaluation",
-        ["评估", "评价", "benchmark", "evaluation", "eval", "metric", "测评"],
+        ["评估", "评价", "benchmark", "evaluation", "evaluate", "evaluating", "eval", "metric", "metrics", "测评"],
         ["evaluation", "benchmark", "metric", "assessment", "evaluating"],
         core=False,
         role="support",
@@ -1339,6 +1404,12 @@ def build_query_intent(query: str) -> QueryIntent:
         core=False,
         role="support",
     )
+    # Adding a support word ("evaluation", "metric") must not make the
+    # original object disappear behind a support-only relevance gate.
+    if not object_groups:
+        for name, aliases in objects.items():
+            support_groups.discard(name)
+            add_group(name, [], aliases, role="object", force=True)
     if (
         "hallucination" not in groups
         and "evidence_faithfulness" in groups

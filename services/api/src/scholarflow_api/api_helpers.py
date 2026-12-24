@@ -529,7 +529,7 @@ def output_summary(outputs: dict) -> dict[str, dict]:
         "evidence_quality", "experiment_status", "anchor_paper_title", "experiment_claim",
         "independent_work_count", "conflicted_gap_group_count", "missing_execution_fields",
         "artifact_id", "artifact_ids", "artifact_count", "tool_result_status",
-        "errors_count", "timeline_updated",
+        "errors_count", "timeline_updated", "search_trace",
     }
     summary = {}
     for tool, data in outputs.items():
@@ -641,11 +641,11 @@ def build_paper_id(project_id: str, source: str, title: str, *, record_key: str 
     return f"paper_{digest}"
 
 def infer_agent_direction(context: ToolContext) -> str:
+    """Stable local memory key, never a literature request or model-supplied query."""
     candidates = [
         context.project.get("keyword", ""),
         context.project.get("field", ""),
         context.project.get("title", ""),
-        context.task,
     ]
     for value in candidates:
         normalized = " ".join(str(value or "").split())

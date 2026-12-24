@@ -579,6 +579,10 @@ class RagSearchResponse(BaseModel):
     top_k: int
     min_score: float
     query_anchor_terms: list[str] = Field(default_factory=list)
+    matched_concepts: list[str] = Field(default_factory=list)
+    missing_concepts: list[str] = Field(default_factory=list)
+    fts_query: str = ""
+    rejected_by_min_score: int = 0
     rejected_by_relevance_gate: int = 0
     rejected_by_evidence_gate: int = 0
     supporting_hits: int = 0
@@ -783,6 +787,8 @@ class DirectionPaperReading(BaseModel):
 
 class DirectionReviewResponse(BaseModel):
     direction: str
+    memory_direction: str = ""
+    search_trace: AgentSearchTrace | None = None
     round: int
     review_status: Literal["complete", "partial", "blocked"] = "complete"
     target_paper_count: int = 10
@@ -1064,13 +1070,32 @@ ToolEventStatusLiteral = Literal[
 ]
 
 
+class AgentSearchTrace(TypedDict):
+    query: str
+    queries: list[str]
+    sources: list[str]
+    failed_sources: list[str]
+    fallback_reason: str
+    status: Literal["ok", "partial", "empty", "failed", "blocked"]
+    reason: str
+    matched_concepts: list[str]
+    missing_concepts: list[str]
+
+
+class AgentStepMetrics(TypedDict, total=False):
+    """Other metrics are tool-specific. Old observations have no search trace."""
+
+    __pydantic_config__ = ConfigDict(extra="allow")
+    search_trace: AgentSearchTrace
+
+
 class AgentPlanStep(BaseModel):
     id: str
     title: str
     detail: str
     tool: str
     status: Literal["done", "running", "queued", "partial", "blocked", "failed", "cancelled"]
-    metrics: dict[str, object] = Field(default_factory=dict)
+    metrics: AgentStepMetrics = Field(default_factory=dict)
 
 
 class ModelCallAuditRecord(BaseModel):

@@ -1,0 +1,828 @@
+{
+  "fixture": "Synthetic, isolated SQLite, HTTP responses replaced, no live calls",
+  "baseline": "a8e5430",
+  "retrieval": {
+    "terms": [
+      {
+        "id": 0,
+        "fts": "\"object hallucination\" OR \"object\" OR \"hallucination\"",
+        "anchors": [
+          "object hallucination",
+          "object",
+          "hallucination"
+        ]
+      },
+      {
+        "id": 1,
+        "fts": "\"detect\" OR \"object\" OR \"hallucination\"",
+        "anchors": [
+          "detect",
+          "object",
+          "hallucination"
+        ]
+      },
+      {
+        "id": 2,
+        "fts": "\"检测\"",
+        "anchors": [
+          "检测"
+        ]
+      },
+      {
+        "id": 3,
+        "fts": "\"object hallucination\" OR \"对象 象幻 幻觉\" OR \"物体 体幻 幻觉\" OR \"目标 标幻 幻觉\" OR \"detect\" OR \"检测\" OR \"对象幻觉\" OR \"物体幻觉\" OR \"object hallucinations\" OR \"目标幻觉\" OR \"detects\" OR \"detection\" OR \"detecting\" OR \"对象\" OR \"幻觉\" OR \"物体\" OR \"目标\"",
+        "anchors": [
+          "object hallucination"
+        ]
+      },
+      {
+        "id": 4,
+        "fts": "\"detect\" OR \"检测\" OR \"detects\" OR \"detection\" OR \"detecting\"",
+        "anchors": [
+          "detect"
+        ]
+      }
+    ],
+    "before": [
+      {
+        "project": "zh",
+        "provider": "disabled",
+        "query": "如何检测物体幻觉？",
+        "hits": 0,
+        "relevance_rejected": 1,
+        "score_rejected": null,
+        "terms_id": 0,
+        "fts_candidates": 0
+      },
+      {
+        "project": "zh",
+        "provider": "disabled",
+        "query": "How to detect object hallucination?",
+        "hits": 0,
+        "relevance_rejected": 1,
+        "score_rejected": null,
+        "terms_id": 1,
+        "fts_candidates": 0
+      },
+      {
+        "project": "zh",
+        "provider": "disabled",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 2,
+        "fts_candidates": 1
+      },
+      {
+        "project": "zh",
+        "provider": "local",
+        "query": "如何检测物体幻觉？",
+        "hits": 0,
+        "relevance_rejected": 1,
+        "score_rejected": null,
+        "terms_id": 0,
+        "fts_candidates": 0
+      },
+      {
+        "project": "zh",
+        "provider": "local",
+        "query": "How to detect object hallucination?",
+        "hits": 0,
+        "relevance_rejected": 1,
+        "score_rejected": null,
+        "terms_id": 1,
+        "fts_candidates": 0
+      },
+      {
+        "project": "zh",
+        "provider": "local",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 2,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "disabled",
+        "query": "如何检测物体幻觉？",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 0,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "disabled",
+        "query": "How to detect object hallucination?",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 1,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "disabled",
+        "query": "检测",
+        "hits": 0,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 2,
+        "fts_candidates": 0
+      },
+      {
+        "project": "en",
+        "provider": "local",
+        "query": "如何检测物体幻觉？",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 0,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "local",
+        "query": "How to detect object hallucination?",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 1,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "local",
+        "query": "检测",
+        "hits": 0,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 2,
+        "fts_candidates": 0
+      },
+      {
+        "project": "unrelated",
+        "provider": "disabled",
+        "query": "如何检测物体幻觉？",
+        "hits": 0,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 0,
+        "fts_candidates": 0
+      },
+      {
+        "project": "unrelated",
+        "provider": "disabled",
+        "query": "How to detect object hallucination?",
+        "hits": 0,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 1,
+        "fts_candidates": 0
+      },
+      {
+        "project": "unrelated",
+        "provider": "disabled",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 2,
+        "fts_candidates": 1
+      },
+      {
+        "project": "unrelated",
+        "provider": "local",
+        "query": "如何检测物体幻觉？",
+        "hits": 0,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 0,
+        "fts_candidates": 0
+      },
+      {
+        "project": "unrelated",
+        "provider": "local",
+        "query": "How to detect object hallucination?",
+        "hits": 0,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 1,
+        "fts_candidates": 0
+      },
+      {
+        "project": "unrelated",
+        "provider": "local",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": null,
+        "terms_id": 2,
+        "fts_candidates": 1
+      }
+    ],
+    "after": [
+      {
+        "project": "zh",
+        "provider": "disabled",
+        "query": "如何检测物体幻觉？",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "zh",
+        "provider": "disabled",
+        "query": "How to detect object hallucination?",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "zh",
+        "provider": "disabled",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 4,
+        "fts_candidates": 1
+      },
+      {
+        "project": "zh",
+        "provider": "local",
+        "query": "如何检测物体幻觉？",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "zh",
+        "provider": "local",
+        "query": "How to detect object hallucination?",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "zh",
+        "provider": "local",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 4,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "disabled",
+        "query": "如何检测物体幻觉？",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "disabled",
+        "query": "How to detect object hallucination?",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "disabled",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 4,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "local",
+        "query": "如何检测物体幻觉？",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "local",
+        "query": "How to detect object hallucination?",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "en",
+        "provider": "local",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 4,
+        "fts_candidates": 1
+      },
+      {
+        "project": "unrelated",
+        "provider": "disabled",
+        "query": "如何检测物体幻觉？",
+        "hits": 0,
+        "relevance_rejected": 1,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "unrelated",
+        "provider": "disabled",
+        "query": "How to detect object hallucination?",
+        "hits": 0,
+        "relevance_rejected": 1,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "unrelated",
+        "provider": "disabled",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 4,
+        "fts_candidates": 1
+      },
+      {
+        "project": "unrelated",
+        "provider": "local",
+        "query": "如何检测物体幻觉？",
+        "hits": 0,
+        "relevance_rejected": 1,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "unrelated",
+        "provider": "local",
+        "query": "How to detect object hallucination?",
+        "hits": 0,
+        "relevance_rejected": 1,
+        "score_rejected": 0,
+        "terms_id": 3,
+        "fts_candidates": 1
+      },
+      {
+        "project": "unrelated",
+        "provider": "local",
+        "query": "检测",
+        "hits": 1,
+        "relevance_rejected": 0,
+        "score_rejected": 0,
+        "terms_id": 4,
+        "fts_candidates": 1
+      }
+    ]
+  },
+  "agent": {
+    "project_keyword": "evidence RAG",
+    "cache": false,
+    "before": [
+      {
+        "task": "检索图像超分辨率幻觉评估",
+        "tool": "literature_search",
+        "requests": 14,
+        "first_http_query_by_source": {
+          "arxiv": "all:evidence AND all:RAG",
+          "openalex": "evidence RAG"
+        },
+        "papers": [
+          "Evidence RAG faithfulness and grounded evidence evaluation"
+        ],
+        "memory_direction_and_round": []
+      },
+      {
+        "task": "检索图像超分辨率幻觉评估",
+        "tool": "direction_review",
+        "requests": 84,
+        "first_http_query_by_source": {
+          "arxiv": "all:evidence AND all:RAG",
+          "openalex": "evidence RAG"
+        },
+        "papers": [
+          "Evidence RAG faithfulness and grounded evidence evaluation"
+        ],
+        "memory_direction_and_round": [
+          [
+            "evidence RAG",
+            1
+          ]
+        ]
+      },
+      {
+        "task": "检索图像超分辨率幻觉评估",
+        "tool": "research_memory_query",
+        "requests": 0,
+        "first_http_query_by_source": {},
+        "papers": [],
+        "memory_direction_and_round": [
+          [
+            "evidence RAG",
+            1
+          ]
+        ],
+        "answer_status": "blocked"
+      },
+      {
+        "task": "检索长文档检索问答拒答率",
+        "tool": "literature_search",
+        "requests": 14,
+        "first_http_query_by_source": {
+          "arxiv": "all:evidence AND all:RAG",
+          "openalex": "evidence RAG"
+        },
+        "papers": [
+          "Evidence RAG faithfulness and grounded evidence evaluation"
+        ],
+        "memory_direction_and_round": [
+          [
+            "evidence RAG",
+            1
+          ]
+        ]
+      },
+      {
+        "task": "检索长文档检索问答拒答率",
+        "tool": "direction_review",
+        "requests": 84,
+        "first_http_query_by_source": {
+          "arxiv": "all:evidence AND all:RAG",
+          "openalex": "evidence RAG"
+        },
+        "papers": [],
+        "memory_direction_and_round": [
+          [
+            "evidence RAG",
+            1
+          ]
+        ]
+      },
+      {
+        "task": "检索长文档检索问答拒答率",
+        "tool": "research_memory_query",
+        "requests": 0,
+        "first_http_query_by_source": {},
+        "papers": [],
+        "memory_direction_and_round": [
+          [
+            "evidence RAG",
+            1
+          ]
+        ],
+        "answer_status": "blocked"
+      }
+    ],
+    "after": [
+      {
+        "task": "检索图像超分辨率幻觉评估",
+        "tool": "literature_search",
+        "qualified_status": "partial",
+        "requests": 4,
+        "first_http_query_by_source": {
+          "openalex": "image super resolution hallucination evaluation",
+          "arxiv": "all:image AND all:super AND all:resolution AND all:hallucination AND all:evaluation"
+        },
+        "search_trace": {
+          "status": "ok",
+          "reason": "检索完成，概念命中不代表已验证全文。",
+          "query": "image super resolution hallucination evaluation",
+          "queries": [
+            "image super resolution hallucination evaluation",
+            "single image super resolution"
+          ],
+          "sources": [
+            "arxiv",
+            "openalex"
+          ],
+          "failed_sources": [],
+          "fallback_reason": "",
+          "matched_concepts": [
+            "image super resolution",
+            "hallucination",
+            "evaluation"
+          ],
+          "missing_concepts": []
+        },
+        "papers": [
+          "Image super resolution hallucination evaluation"
+        ],
+        "relevance_coverage": {
+          "candidate_count": 3,
+          "returned_count": 1,
+          "strong_match_count": 1,
+          "medium_match_count": 0,
+          "weak_match_count": 0,
+          "off_topic_count": 2,
+          "filtered_count": 2,
+          "constraint_filtered_count": 0,
+          "eligible_count": 1,
+          "truncated_count": 0
+        },
+        "memory_records": []
+      },
+      {
+        "task": "检索图像超分辨率幻觉评估",
+        "tool": "direction_review",
+        "qualified_status": "partial",
+        "requests": 14,
+        "first_http_query_by_source": {
+          "openalex": "image super resolution hallucination evaluation",
+          "arxiv": "all:image AND all:super AND all:resolution AND all:hallucination AND all:evaluation"
+        },
+        "search_trace": {
+          "status": "ok",
+          "reason": "检索完成，概念命中不代表已验证全文。",
+          "query": "image super resolution hallucination evaluation",
+          "queries": [
+            "image super resolution hallucination evaluation",
+            "single image super resolution",
+            "sisr",
+            "super resolution",
+            "image super resolution hallucination evaluation hallucination benchmark"
+          ],
+          "sources": [
+            "arxiv",
+            "openalex"
+          ],
+          "failed_sources": [],
+          "fallback_reason": "",
+          "matched_concepts": [
+            "image super resolution",
+            "hallucination",
+            "evaluation"
+          ],
+          "missing_concepts": []
+        },
+        "papers": [
+          "Image super resolution hallucination evaluation"
+        ],
+        "relevance_coverage": {
+          "candidate_count": 1,
+          "returned_count": 1,
+          "strong_match_count": 1,
+          "medium_match_count": 0,
+          "weak_match_count": 0,
+          "off_topic_count": 0,
+          "filtered_count": 0,
+          "read_count": 1
+        },
+        "memory_records": [
+          {
+            "direction": "evidence RAG",
+            "round_index": 1,
+            "title": "Image super resolution hallucination evaluation"
+          }
+        ]
+      },
+      {
+        "task": "检索图像超分辨率幻觉评估",
+        "tool": "research_memory_query",
+        "qualified_status": "success",
+        "requests": 0,
+        "first_http_query_by_source": {},
+        "question": "检索图像超分辨率幻觉评估",
+        "answer_status": "complete",
+        "memory_key": "evidence RAG",
+        "total_memories": 1,
+        "source_titles": [
+          "Image super resolution hallucination evaluation"
+        ],
+        "coverage": {
+          "anchor_terms": [
+            "image super resolution",
+            "hallucination"
+          ],
+          "matched_terms": [
+            "image super resolution",
+            "hallucination"
+          ],
+          "missing_terms": [],
+          "scientific_query": "检索图像超分辨率幻觉评估",
+          "answer_constraints": [],
+          "requested_facets": [],
+          "memory_hit_count": 1,
+          "coverage": 1,
+          "minimum_coverage": 0.34,
+          "status": "covered",
+          "raw_chunk_count": 1,
+          "retrieval_backend": "sqlite_fts5_bm25",
+          "covered_facets": [],
+          "missing_facets": [],
+          "facet_status": "not_requested",
+          "answer_status": "complete"
+        },
+        "memory_records": [
+          {
+            "direction": "evidence RAG",
+            "round_index": 1,
+            "title": "Image super resolution hallucination evaluation"
+          }
+        ]
+      },
+      {
+        "task": "检索长文档检索问答拒答率",
+        "tool": "literature_search",
+        "qualified_status": "partial",
+        "requests": 8,
+        "first_http_query_by_source": {
+          "openalex": "long document retrieval question answering refusal rate",
+          "arxiv": "all:long AND all:document AND all:retrieval AND all:question AND all:answering AND all:refusal AND all:rate"
+        },
+        "search_trace": {
+          "status": "ok",
+          "reason": "检索完成，概念命中不代表已验证全文。",
+          "query": "long document retrieval question answering refusal rate",
+          "queries": [
+            "long document retrieval question answering refusal rate",
+            "long context",
+            "long document",
+            "long documents"
+          ],
+          "sources": [
+            "arxiv",
+            "openalex"
+          ],
+          "failed_sources": [],
+          "fallback_reason": "",
+          "matched_concepts": [
+            "long document",
+            "retrieval question answering",
+            "refusal rate"
+          ],
+          "missing_concepts": []
+        },
+        "papers": [
+          "Long document retrieval question answering refusal rate"
+        ],
+        "relevance_coverage": {
+          "candidate_count": 3,
+          "returned_count": 1,
+          "strong_match_count": 1,
+          "medium_match_count": 0,
+          "weak_match_count": 0,
+          "off_topic_count": 2,
+          "filtered_count": 2,
+          "constraint_filtered_count": 0,
+          "eligible_count": 1,
+          "truncated_count": 0
+        },
+        "memory_records": [
+          {
+            "direction": "evidence RAG",
+            "round_index": 1,
+            "title": "Image super resolution hallucination evaluation"
+          }
+        ]
+      },
+      {
+        "task": "检索长文档检索问答拒答率",
+        "tool": "direction_review",
+        "qualified_status": "partial",
+        "requests": 48,
+        "first_http_query_by_source": {
+          "openalex": "long document retrieval question answering refusal rate",
+          "arxiv": "all:long AND all:document AND all:retrieval AND all:question AND all:answering AND all:refusal AND all:rate"
+        },
+        "search_trace": {
+          "status": "ok",
+          "reason": "检索完成，概念命中不代表已验证全文。",
+          "query": "long document retrieval question answering refusal rate",
+          "queries": [
+            "long document retrieval question answering refusal rate",
+            "long context",
+            "long document",
+            "long documents",
+            "long document retrieval question answering refusal rate benchmark",
+            "long document retrieval question answering refusal rate method",
+            "long document retrieval question answering refusal rate survey",
+            "long document retrieval question answering refusal rate evaluation",
+            "long document retrieval question answering refusal rate dataset"
+          ],
+          "sources": [
+            "arxiv",
+            "openalex"
+          ],
+          "failed_sources": [],
+          "fallback_reason": "",
+          "matched_concepts": [
+            "long document",
+            "retrieval question answering",
+            "refusal rate"
+          ],
+          "missing_concepts": []
+        },
+        "papers": [
+          "Long document retrieval question answering refusal rate"
+        ],
+        "relevance_coverage": {
+          "candidate_count": 1,
+          "returned_count": 1,
+          "strong_match_count": 1,
+          "medium_match_count": 0,
+          "weak_match_count": 0,
+          "off_topic_count": 0,
+          "filtered_count": 0,
+          "read_count": 1
+        },
+        "memory_records": [
+          {
+            "direction": "evidence RAG",
+            "round_index": 1,
+            "title": "Image super resolution hallucination evaluation"
+          },
+          {
+            "direction": "evidence RAG",
+            "round_index": 2,
+            "title": "Long document retrieval question answering refusal rate"
+          }
+        ]
+      },
+      {
+        "task": "检索长文档检索问答拒答率",
+        "tool": "research_memory_query",
+        "qualified_status": "success",
+        "requests": 0,
+        "first_http_query_by_source": {},
+        "question": "检索长文档检索问答拒答率",
+        "answer_status": "complete",
+        "memory_key": "evidence RAG",
+        "total_memories": 2,
+        "source_titles": [
+          "Long document retrieval question answering refusal rate"
+        ],
+        "coverage": {
+          "anchor_terms": [
+            "long document",
+            "retrieval question answering",
+            "refusal rate"
+          ],
+          "matched_terms": [
+            "long document",
+            "retrieval question answering",
+            "refusal rate"
+          ],
+          "missing_terms": [],
+          "scientific_query": "检索长文档检索问答拒答率",
+          "answer_constraints": [],
+          "requested_facets": [],
+          "memory_hit_count": 1,
+          "coverage": 1,
+          "minimum_coverage": 0.34,
+          "status": "covered",
+          "raw_chunk_count": 1,
+          "retrieval_backend": "sqlite_fts5_bm25",
+          "covered_facets": [],
+          "missing_facets": [],
+          "facet_status": "not_requested",
+          "answer_status": "complete"
+        },
+        "memory_records": [
+          {
+            "direction": "evidence RAG",
+            "round_index": 1,
+            "title": "Image super resolution hallucination evaluation"
+          },
+          {
+            "direction": "evidence RAG",
+            "round_index": 2,
+            "title": "Long document retrieval question answering refusal rate"
+          }
+        ]
+      }
+    ]
+  }
+}

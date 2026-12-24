@@ -6,6 +6,7 @@ import type {
   ApiProject,
 } from "@scholarflow/schemas";
 import { toPlanStatus } from "../lib/artifactHydration";
+import { AgentSearchDetails, searchUnavailable } from "../components/SearchDiagnostics";
 import { executionLabel, independentCount } from "../lib/decisionState";
 import type { ApiStatus } from "../types/workflow";
 import {
@@ -176,6 +177,8 @@ export function AgentRunPanel({
                 <div>
                   <strong>{step.title}</strong>
                   <span>{step.tool} · {step.status}{formatAgentStepMetrics(step, agentRunStatus)}</span>
+                  {agentRunStatus && step.metrics?.tool_result_status
+                    ? <AgentSearchDetails tool={step.tool} trace={step.metrics.search_trace} /> : null}
                 </div>
               </div>
             ))}
@@ -248,10 +251,12 @@ function formatAgentStepMetrics(step: ApiAgentPlanStep, run: ApiAgentRunStatusRe
   } else if (typeof metrics.warning_count === "number" && metrics.warning_count > 0) {
     fragments.push(`${metrics.warning_count} 条警告`);
   }
-  if (typeof metrics.round_read_count === "number") {
-    fragments.push(`本轮可靠阅读 ${metrics.round_read_count} 篇`);
-  } else if (typeof metrics.paper_count === "number") {
-    fragments.push(`本步骤返回 ${metrics.paper_count} 篇`);
+  if (!searchUnavailable(step)) {
+    if (typeof metrics.round_read_count === "number") {
+      fragments.push(`本轮可靠阅读 ${metrics.round_read_count} 篇`);
+    } else if (typeof metrics.paper_count === "number") {
+      fragments.push(`本步骤返回 ${metrics.paper_count} 篇`);
+    }
   }
   if (typeof metrics.total_read_count === "number") {
     fragments.push(`累计可靠阅读 ${metrics.total_read_count} 篇`);

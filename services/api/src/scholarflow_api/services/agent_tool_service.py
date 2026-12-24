@@ -9,6 +9,8 @@ from scholarflow_api.agent_core import (
     ToolResult,
     build_mock_papers,
 )
+from scholarflow_api.agent_search_intent import build_agent_search_intent
+from scholarflow_api.agent_search_trace import SearchLog, search_json, search_markdown
 from scholarflow_api.api_helpers import (
     build_warning_summary_metrics,
     fetch_paper_dict,
@@ -46,6 +48,7 @@ from scholarflow_api.repositories.agent_run_repository import (
     insert_direction_review_paper_card,
 )
 from scholarflow_api.repositories.research_decision_repository import load_execution_conditions
+from scholarflow_api.schemas import AgentSearchTrace
 from scholarflow_api.services.workflow_response import gap_evidence_summary, missing_execution_fields
 from scholarflow_api.research_decisions import (
     generate_research_decisions,
@@ -62,6 +65,18 @@ from scholarflow_api.research_memory import (
 )
 
 
+def _unavailable_search(tool: str, trace: AgentSearchTrace) -> ToolResult:
+    """An unissued query or an unavailable source is not an empty paper table."""
+    failed = trace["status"] == "failed"
+    return ToolResult(
+        tool=tool,
+        status="retryable_error" if failed else "blocked",
+        summary=trace["reason"],
+        summary_metrics={"search_trace": trace, "artifact_count": 0},
+        data={"search_trace": trace, "errors": [trace["reason"]]},
+    )
+
+
 def build_agent_tool_registry(connection: Any) -> ToolRegistry:
     registry = ToolRegistry()
 
@@ -73,12 +88,20 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
         )
 
     def literature_search_tool(context: ToolContext) -> ToolResult:
-        direction = infer_agent_direction(context)
+        intent = build_agent_search_intent(context.task, context.project)
+        log = SearchLog(intent)
+        if intent.blocked_reason:
+            return _unavailable_search("literature_search", log.trace([]))
         result = search_literature(
-            direction,
+            intent.query,
             max_results=12,
             sources=["arxiv", "openalex"],
+            agent_intent=intent,
         )
+        log.record(result)
+        trace = log.trace(result.papers)
+        if trace["status"] == "failed":
+            return _unavailable_search("literature_search", trace)
         now = utc_now()
         paper_ids = insert_paper_candidates(
             connection,
@@ -96,8 +119,8 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             project_id=context.project["id"],
             title=f"agent_literature_search_{context.run_id}.md",
             kind="markdown",
-            content_markdown=render_paper_table_markdown(result),
-            content_json=render_paper_table_json(result),
+            content_markdown=render_paper_table_markdown(result) + search_markdown(trace),
+            content_json=search_json(render_paper_table_json(result), trace),
             diff=(
                 "+ Workflow tool literature_search\n"
                 "+ Retrieved and persisted real paper candidates"
@@ -106,7 +129,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
         )
         return ToolResult(
             tool="literature_search",
-            status="success",
+            status="partial" if trace["status"] == "partial" else "success",
             summary=(
                 f"已检索真实论文候选 {len(result.papers)} 篇；"
                 f"{result.relevance_coverage.get('candidate_count', len(result.papers))} candidates / "
@@ -116,12 +139,14 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
                 f"{result.relevance_coverage.get('off_topic_count', 0)} off-topic filtered。"
             ),
             summary_metrics={
+                "search_trace": trace,
                 "paper_count": len(papers),
                 "artifact_count": 1,
                 **build_warning_summary_metrics(result.errors),
                 "relevance_coverage": result.relevance_coverage,
             },
             data={
+                "search_trace": trace,
                 "papers": papers,
                 "artifact_id": artifact["id"],
                 "artifact": artifact,
@@ -132,7 +157,12 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
         )
 
     def direction_review_tool(context: ToolContext) -> ToolResult:
-        direction = infer_agent_direction(context)
+        intent = build_agent_search_intent(context.task, context.project)
+        log = SearchLog(intent)
+        if intent.blocked_reason:
+            return _unavailable_search("direction_review", log.trace([]))
+        direction = intent.query
+        memory_key = infer_agent_direction(context)
         round_index = next_agent_direction_round(
             connection,
             context.project["id"],
@@ -152,7 +182,11 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             direction,
             round_index,
             previous_records,
+            search_log=log,
         )
+        trace = log.trace(candidates)
+        if trace["status"] == "failed":
+            return _unavailable_search("direction_review", trace)
         now = utc_now()
         paper_ids = insert_paper_candidates(
             connection,
@@ -218,8 +252,8 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             project_id=context.project["id"],
             title=f"agent_direction_review_round_{round_index}.md",
             kind="markdown",
-            content_markdown=render_direction_review_markdown(bundle),
-            content_json=render_direction_review_json(bundle),
+            content_markdown=render_direction_review_markdown(bundle) + search_markdown(trace),
+            content_json=search_json(render_direction_review_json(bundle), trace, memory_direction=memory_key),
             diff="+ Workflow tool direction_review\n+ Generated direction review",
             now=now,
         )
@@ -300,7 +334,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
         upsert_direction_reading_memories(
             connection,
             context.project["id"],
-            direction,
+            memory_key,
             round_index,
             readings,
             now,
@@ -308,14 +342,14 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
         direction_memory = upsert_direction_memory_snapshot(
             connection,
             context.project["id"],
-            direction,
+            memory_key,
             now,
-            baseline_map=baseline_map.to_dict(),
+            baseline_map=baseline_map.to_dict() if readings else None,
         )
         memory_artifact = insert_artifact_row(
             connection=connection,
             project_id=context.project["id"],
-            title=f"agent_direction_memory_{paper_slug(direction)}.md",
+            title=f"agent_direction_memory_{paper_slug(memory_key)}.md",
             kind="markdown",
             content_markdown="\n\n".join(
                 [
@@ -339,7 +373,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
         artifacts.append(memory_artifact)
         return ToolResult(
             tool="direction_review",
-            status="success",
+            status="partial" if trace["status"] == "partial" and readings else "success",
             summary=(
                 f"{bundle.review_status}：第 {round_index} 轮生成 "
                 f"{len(readings)} 张 Paper Card；"
@@ -347,6 +381,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
                 f"off-topic filtered={bundle.off_topic_count}。"
             ),
             summary_metrics={
+                "search_trace": trace,
                 "review_status": bundle.review_status,
                 "round_read_count": len(readings),
                 "relevant_read_count": bundle.relevant_read_count,
@@ -358,6 +393,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
                 **build_warning_summary_metrics(bundle.errors),
             },
             data={
+                "search_trace": trace,
                 "papers": paper_dicts,
                 "artifacts": artifacts,
                 "artifact_id": review_artifact["id"],
@@ -385,6 +421,8 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             top_k=5,
             now=now,
             direction=direction,
+            # This question is the complete task, not the public search projection.
+            local_only=True,
         )
         artifact = insert_artifact_row(
             connection=connection,

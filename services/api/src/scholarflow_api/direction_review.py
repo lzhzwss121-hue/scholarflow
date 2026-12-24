@@ -4,7 +4,10 @@ import json
 import re
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from scholarflow_api.agent_search_trace import SearchLog
 
 from scholarflow_api.abstract_translation import build_abstract_presentation, render_abstract_markdown
 from scholarflow_api.baseline_map import BaselineMap, render_baseline_map_markdown
@@ -177,13 +180,22 @@ def retrieve_direction_candidate_pool(
     direction: str,
     round_index: int,
     previously_read_titles: list[str] | list[dict],
+    *,
+    search_log: SearchLog | None = None,
 ) -> tuple[DirectionScope, list[PaperCandidate], list[PaperCandidate], list[str], dict[str, int]]:
     scope = build_direction_scope(direction, round_index)
     candidates: list[PaperCandidate] = []
     errors: list[str] = []
 
+    if search_log is not None:
+        from scholarflow_api.agent_search_intent import allows_query
+
+        scope.queries = [q for q in scope.queries if allows_query(search_log.intent, q)]
     for query in scope.queries:
-        result = search_literature(query, max_results=30, sources=["arxiv", "openalex"])
+        options = {"agent_intent": search_log.intent} if search_log is not None else {}
+        result = search_literature(query, max_results=30, sources=["arxiv", "openalex"], **options)
+        if search_log is not None:
+            search_log.record(result)
         candidates.extend(result.papers)
         errors.extend(result.errors)
 

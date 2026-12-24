@@ -338,6 +338,49 @@ test("a failed RAG request is not shown as a successful refusal", async ({ page 
   await expect(page.getByText("安全拒答")).toHaveCount(0);
 });
 
+test("restored lexical diagnostics separate FTS candidates, gate reasons and matched concepts", async ({ page }) => {
+  const saved = { ...artifact, content_json: JSON.stringify({
+    question: "如何检测物体幻觉？", status: "no_reliable_hit", answer_kind: "no_answer",
+    claims: [], citations: [], retrieval: {
+      ...retrieval([]), retrieval_mode: "lexical_only", scientific_query: "物体幻觉 检测",
+      fts_query: '"物体幻觉" OR "object hallucination" OR "检测"', fts_candidate_chunks: 3,
+      candidate_chunks: 3, rejected_by_relevance_gate: 1, rejected_by_evidence_gate: 1, rejected_by_min_score: 1,
+      matched_concepts: [], missing_concepts: ["物体幻觉"], query_anchor_terms: ["物体幻觉"],
+    },
+  }) };
+  await mockWorkspace(page, [saved]);
+  await page.goto("/#paper-memory");
+  const panel = page.getByLabel("rag retrieval explanation");
+  await expect(panel).toContainText("FTS 候选 3");
+  await expect(panel).toContainText("低于最低分 1");
+  await expect(panel).toContainText("证据不合格 1");
+  await expect(panel).toContainText("命中概念：无");
+  await expect(panel).toContainText("缺失概念：物体幻觉");
+  await panel.locator("summary").click();
+  await expect(panel.getByText('"物体幻觉" OR "object hallucination" OR "检测"')).toBeVisible();
+});
+
+test("failed retrieval cannot be replaced by an older refusal during project refresh", async ({ page }) => {
+  const prior = {
+    question: "上轮问题", status: "no_reliable_hit", answer_kind: "no_answer", claims: [], citations: [],
+    retrieval: retrieval([]), unanswered_parts: [], limitations: [], warnings: [], quality_assessment: qualityAssessment(true),
+  };
+  await mockWorkspace(page, [{ ...artifact, content_json: JSON.stringify(prior) }]);
+  await page.route(`**/projects/${project.id}/rag-answer`, route => route.fulfill({
+    json: { ...prior, question: "新问题", retrieval: { ...prior.retrieval, status: "failed" }, artifact: null },
+  }));
+  await page.goto("/#paper-memory");
+  await expect(page.getByLabel("rag no reliable hit")).toBeVisible();
+  const question = page.getByLabel("原文 RAG 问题");
+  await question.fill("新问题");
+  const action = page.getByRole("button", { name: "检索原文并回答" });
+  await action.click();
+  await expect(action).toBeEnabled();
+  await expect(question).toHaveValue("新问题");
+  await expect(page.getByLabel("rag answer failed")).toBeVisible();
+  await expect(page.getByLabel("rag no reliable hit")).toHaveCount(0);
+});
+
 test("full-text RAG shows a refusal boundary when no chunk is reliable", async ({ page }) => {
   await mockWorkspace(page);
   await page.route(`**/projects/${project.id}/rag-answer`, async (route) => {
@@ -547,6 +590,7 @@ test("legacy RAG artifact without verification is conservatively downgraded", as
   await expect(assessment).not.toContainText("证据链较强");
   await expect(assessment).not.toContainText("所有最终主张都能定位");
   await expect(assessment).toContainText("事实正确性未知");
+  await expect(page.getByLabel("rag retrieval explanation")).toContainText("未记录概念覆盖");
 });
 
 test("restored RAG quotes highlight only the recorded Unicode range", async ({ page }) => {

@@ -84,7 +84,80 @@ _CJK_QUERY_ALIASES: dict[str, tuple[str, ...]] = {
     "图像": ("image",),
     "分割": ("segmentation",),
 }
+# These aliases are query-time only. Keep the hash-v1 document representation
+# and the old FTS index (whole runs + overlapping Chinese pairs) unchanged.
+_CONCEPT_ALIASES: dict[str, tuple[str, ...]] = {}
+for _chinese, _english in _CJK_QUERY_ALIASES.items():
+    _key = _english[0]
+    _CONCEPT_ALIASES[_key] = (*_CONCEPT_ALIASES.get(_key, _english), _chinese)
+_CONCEPT_ALIASES.update({
+    "object hallucination": (*_CONCEPT_ALIASES["object hallucination"], "object hallucinations", "目标幻觉"),
+    "hallucination": (*_CONCEPT_ALIASES["hallucination"], "hallucinations", "hallucinated"),
+    "evaluation": ("evaluation", "evaluating", "evaluate", "评估方法", "评测", "评估", "评价"),
+    "image super resolution": ("image super resolution", "super resolution", "sisr", "图像超分辨率", "超分辨率", "图像超分"),
+    "long document": ("long document", "long context", "long documents", "长文档", "长文本"),
+    "retrieval question answering": ("retrieval question answering", "retrieval qa", "检索问答"),
+    "question answering": ("question answering", "qa", "问答"),
+    "retrieval": ("retrieval", "检索"),
+    "refusal rate": ("refusal rate", "abstention rate", "拒答率"),
+    "detect": ("detect", "detects", "detection", "detecting", "检测"),
+    "medical image": ("medical image", "medical images", "医学图像", "医疗图像"),
+    "causal mechanism": ("causal mechanism", "causal mechanisms", "因果机制"),
+})
+_ALIAS_TO_CONCEPT = {
+    alias: concept
+    for concept, aliases in _CONCEPT_ALIASES.items()
+    for alias in aliases
+}
+
+
+def _term_pattern(term: str) -> str:
+    if _CJK_PATTERN.fullmatch(term):
+        return re.escape(term)
+    return r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])"
+
+
+# Match the longest phrase first, so 对象幻觉 is not a second vote for 幻觉.
+_CONCEPT_PATTERN = re.compile("|".join(
+    _term_pattern(alias) for alias in sorted(_ALIAS_TO_CONCEPT, key=len, reverse=True)
+))
+_CONCEPT_MATCHERS = {
+    concept: re.compile("|".join(map(_term_pattern, aliases)))
+    for concept, aliases in _CONCEPT_ALIASES.items()
+}
+# Asking about the polarity of a finding does not require the article
+# to contain the word "negative". Keep these in the original intent (and
+# FTS probes) but don't count them as additional topics alongside a subject.
+_QUERY_MODIFIERS = {
+    "detect", "evaluation", "retrieval", "肯定", "否定", "肯定性", "否定性",
+    "条件性", "肯定性陈述", "否定性陈述", "结果",
+}
+_QUERY_FILLERS = {
+    "and", "or", "for", "can", "did", "does", "are", "please", "should", "could",
+    "would", "how", "why", "under", "give", "show", "explain", "where", "when", "verify",
+}
+_CJK_FILLERS = re.compile(
+    r"如何|怎样|请问|请给出|请说明|帮我|请|搜索|查找|需要|是否|哪些|什么|怎么|多少|"
+    r"以及|或者|中的|上的|和|及|与|的|中|在|是|或|吗|了"
+)
+_PRIVATE_QUERY_TEXT = re.compile(
+    r"(?:笔记|备注|private notes?|notes?)\s*[:：][^。；;]*|"
+    r"(?:api[_ -]?key|password|token|secret|authorization|密钥|密码|令牌)\s*[:=：]\s*(?:bearer\s+)?[^\s,，;；]+|"
+    r"(?:bearer\s+|sk-|github_pat_|gh[pousr]_)[\w.-]{4,}|"
+    r"(?:https?://|(?:[a-z]:|~|\.{1,2}|(?<![a-z0-9]))[/\\])[^\s，。;；]+|"
+    r"[\[<({](?:redacted|secret|private|placeholder|api[_ -]?key|token|已脱敏|敏感信息)[^>\]})]*[\]>)}]",
+    re.I,
+)
+_EXCLUDED_TOPIC = re.compile(
+    r"(?:排除|不包括|不考虑|不要检索|不包含|不涉及|不含|\b(?:exclude|excluding|except for)\s+)"
+    r"([^，,、。.;；!！?？]+)", re.I,
+)
 _QUERY_CONTROL_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("输出格式", re.compile(
+        r"(?:请|只|仅)?(?:使用|用|以|按|返回|输出|写成|给出)?\s*(?:中文|英文|表格|列表|json|markdown)"
+        r"(?:格式|形式)?(?:输出|返回|回答|展示|总结|列出)?|"
+        r"\b(?:answer|respond|output|return)\s+(?:in |as )?(?:a )?(?:chinese|english|table|json|markdown)\b"
+    )),
     ("只返回证据", re.compile(r"(?:请\s*)?(?:只|仅)\s*(?:返回|给出|提供)")),
     ("列表输出", re.compile(r"(?:请\s*)?(?:列出|罗列)")),
     ("按维度分别说明", re.compile(r"(?:分别说明|分别列出|逐项说明|逐项列出)")),
@@ -113,9 +186,14 @@ _CJK_ANCHOR_STOP_RUNS = {
     "证据",
     "问题",
     "回答",
+    "文献",
+    "论文",
 }
 _NON_DISTINCTIVE_ANCHORS = {
     "accuracy",
+    "baseline",
+    "baselines",
+    "benchmark",
     "calibration",
     "comparison",
     "condition",
@@ -124,6 +202,7 @@ _NON_DISTINCTIVE_ANCHORS = {
     "does",
     "error",
     "expected",
+    "failure mode",
     "increase",
     "limitation",
     "metric",
@@ -464,7 +543,8 @@ def retrieve_project_chunks(
 ) -> dict[str, Any]:
     query_intent = split_query_intent(query)
     normalized_query = normalize_retrieval_text(query_intent["scientific_query"])
-    if not normalized_query:
+    query_anchors = retrieval_concept_terms(normalized_query)
+    if not query_anchors:
         return _empty_retrieval_result(
             query,
             top_k,
@@ -473,7 +553,6 @@ def retrieve_project_chunks(
             query_anchor_terms=[],
             query_intent=query_intent,
         )
-    query_anchors = retrieval_anchor_terms(normalized_query)
     effective_levels = list(evidence_levels or ["abstract_only", "full_text"])
     filters, parameters = _metadata_filters(
         project_id=project_id,
@@ -547,7 +626,10 @@ def retrieve_project_chunks(
             warnings.extend(embedding_run.warnings)
             if embedding_run.embedded_chunks:
                 rows = _refresh_embedding_columns(connection, rows)
-        query_vector = active_provider.embed_query(normalized_query)
+        # Repeating a synonym or an instruction should not change the local
+        # reranking score. No migration is needed for stored hash-v1 vectors.
+        vector_query = " ".join(query_anchors) if active_provider.model == LOCAL_EMBEDDING_MODEL else normalized_query
+        query_vector = active_provider.embed_query(vector_query)
         if active_provider.external_data_transfer:
             warnings.append(
                 "已启用外部 semantic embedding：问题和候选原文 chunk 会发送给 "
@@ -559,17 +641,10 @@ def retrieve_project_chunks(
 
     scored: list[dict[str, Any]] = []
     vector_ready_count = 0
-    title_anchor_frequency = {
-        anchor: sum(
-            1
-            for candidate in rows
-            if matched_retrieval_anchors(
-                [anchor],
-                str(candidate.get("paper_title") or ""),
-            )
-        )
-        for anchor in query_anchors
-    }
+    title_anchor_frequency = Counter(
+        anchor for candidate in rows
+        for anchor in match_retrieval_concepts(query_anchors, str(candidate.get("paper_title") or ""))
+    )
     positive_title_frequencies = [
         count for count in title_anchor_frequency.values() if count > 0
     ]
@@ -579,6 +654,7 @@ def retrieve_project_chunks(
         for anchor, count in title_anchor_frequency.items()
         if count == minimum_title_frequency and count > 0
     ]
+    distinctive_anchors = set(query_anchors) - _NON_DISTINCTIVE_ANCHORS
     for row in rows:
         lexical_score = float(row.get("bm25_score") or 0.0)
         stored_vector = _parse_stored_vector(row, active_provider)
@@ -590,35 +666,19 @@ def retrieve_project_chunks(
                 str(row.get("chunk_text") or ""),
             ]
         )
-        matched_query_terms = matched_retrieval_anchors(query_anchors, searchable_text)
-        distinctive_anchors = [
-            anchor
-            for anchor in query_anchors
-            if normalize_retrieval_match_text(anchor) not in _NON_DISTINCTIVE_ANCHORS
-        ]
-        matched_normalized = {
-            normalize_retrieval_match_text(anchor)
-            for anchor in matched_query_terms
-        }
+        # Title and section can help retrieve a candidate or disambiguate a
+        # work, but only the cited excerpt can support a user-facing match.
+        matched_query_terms = match_retrieval_concepts(query_anchors, str(row.get("chunk_text") or ""))
+        excluded_terms = match_retrieval_concepts(query_intent["excluded_concepts"], searchable_text)
         distinctive_anchor_matched = (
             not distinctive_anchors
-            or any(
-                normalize_retrieval_match_text(anchor) in matched_normalized
-                for anchor in distinctive_anchors
-            )
+            or not distinctive_anchors.isdisjoint(matched_query_terms)
         )
         title_identity_matched = (
             not title_identity_anchors
-            or any(
-                normalize_retrieval_match_text(anchor) in matched_normalized
-                for anchor in title_identity_anchors
-            )
+            or bool(match_retrieval_concepts(title_identity_anchors, searchable_text))
         )
-        anchor_coverage = (
-            len(matched_query_terms) / len(query_anchors)
-            if query_anchors
-            else lexical_score
-        )
+        anchor_coverage = len(matched_query_terms) / len(query_anchors)
         if stored_vector:
             vector_ready_count += 1
         if query_vector and stored_vector:
@@ -648,7 +708,7 @@ def retrieve_project_chunks(
             vector_score=max(0.0, vector_score),
             retrieval_mode=retrieval_mode,
             provider=active_provider,
-        ) and distinctive_anchor_matched and title_identity_matched
+        ) and distinctive_anchor_matched and title_identity_matched and not excluded_terms
         evidence_verified = bool(row.get("evidence_verified"))
         locatable = citation_is_locatable(row)
         passes_evidence_gate = (
@@ -671,6 +731,7 @@ def retrieve_project_chunks(
                 "matched_query_terms": matched_query_terms,
                 "query_anchor_count": len(query_anchors),
                 "passes_relevance_gate": passes_relevance_gate,
+                "excluded_terms": excluded_terms,
                 "passes_evidence_gate": passes_evidence_gate,
                 "retrieval_mode": retrieval_mode,
                 "stance": evidence_stance(normalized_query, str(row.get("chunk_text") or "")),
@@ -692,15 +753,20 @@ def retrieve_project_chunks(
     selected: list[dict[str, Any]] = []
     per_work: Counter[str] = Counter()
     gated_count = 0
+    excluded_count = 0
+    below_score_count = 0
     evidence_gated_count = 0
     support_count = 0
     counterevidence_count = 0
     eligible_rows: list[dict[str, Any]] = []
     for row in scored:
         if float(row["hybrid_score"]) < min_score:
+            below_score_count += 1
             continue
         if not bool(row["passes_relevance_gate"]):
             gated_count += 1
+            if row["excluded_terms"]:
+                excluded_count += 1
             continue
         if not bool(row["passes_evidence_gate"]):
             evidence_gated_count += 1
@@ -733,15 +799,18 @@ def retrieve_project_chunks(
 
     vector_complete = bool(query_vector) and vector_ready_count == len(rows)
     retrieval_mode = "hybrid" if query_vector and vector_ready_count else "lexical_only"
+    if excluded_count:
+        warnings.append(f"{excluded_count} 个候选包含明确排除的概念，未用于回答。")
     if not selected:
         status = "no_reliable_hit"
-        if gated_count:
+        if gated_count > excluded_count:
             warnings.append(
                 "候选虽然达到数值阈值，但缺少足够 query anchor 原文重合，已拒绝向量碰撞或泛化词命中。"
             )
-        warnings.append(
-            f"没有 chunk 达到最小相关性阈值 {min_score:.2f}；未返回低置信度证据。"
-        )
+        if evidence_gated_count:
+            warnings.append("没有符合定位及证据核验要求的候选。")
+        if below_score_count:
+            warnings.append(f"{below_score_count} 个候选未达到最小相关性阈值 {min_score:.2f}。")
     elif evidence_gated_count:
         status = "partial"
         warnings.append(
@@ -759,6 +828,7 @@ def retrieve_project_chunks(
         retrieval_mode=retrieval_mode,
         provider=active_provider,
     )
+    covered = {term for hit in selected for term in hit["matched_query_terms"]}
     return {
         "query": query,
         "status": status,
@@ -777,6 +847,10 @@ def retrieve_project_chunks(
         "answer_constraints": query_intent["answer_constraints"],
         "requested_facets": query_intent["requested_facets"],
         "query_anchor_terms": query_anchors,
+        "fts_query": fts_query,
+        "matched_concepts": [term for term in query_anchors if term in covered],
+        "missing_concepts": [term for term in query_anchors if term not in covered],
+        "rejected_by_min_score": below_score_count,
         "rejected_by_relevance_gate": gated_count,
         "rejected_by_evidence_gate": evidence_gated_count,
         "supporting_hits": support_count,
@@ -837,15 +911,34 @@ def _metadata_filters(
 
 
 def build_fts5_query(query: str) -> str:
-    anchors = retrieval_anchor_terms(query)
-    terms = anchors or retrieval_terms(query)
+    terms = _query_concepts(split_query_intent(query)["scientific_query"])
+    # A CJK word inside a full sentence is not an FTS token. Its ordered
+    # overlapping pairs ARE contiguous tokens in the existing lexical_text.
+    # Include the original spelling, a pair phrase, and word-level probes.
+    # Only an exact concept can qualify a candidate after this broad lookup.
+    primary: list[str] = []
+    variants: list[str] = []
+    probes: list[str] = []
+    for concept in sorted(terms, key=lambda term: term in _QUERY_MODIFIERS):
+        primary.append(concept)
+        for alias in _CONCEPT_ALIASES.get(concept, (concept,)):
+            if _CJK_PATTERN.fullmatch(alias) and len(alias) > 2:
+                pairs = [alias[i:i+2] for i in range(len(alias) - 1)]
+                primary.append(" ".join(pairs))
+                probes.extend((pairs[0], pairs[-1]))
+            if _CJK_PATTERN.fullmatch(alias) and len(alias) == 2:
+                primary.append(alias)
+            else:
+                variants.append(alias)
     safe_terms: list[str] = []
-    for term in terms:
+    for term in dict.fromkeys(primary + variants + probes):
         normalized = normalize_retrieval_match_text(term)
-        if not normalized or len(normalized) > 80:
+        if not 2 <= len(normalized) <= 80:
             continue
         safe_terms.append('"' + normalized.replace('"', '""') + '"')
-    return " OR ".join(dict.fromkeys(safe_terms[:24]))
+        if len(safe_terms) == 24:
+            break
+    return " OR ".join(safe_terms)
 
 
 def _fts_candidate_rows(
@@ -1049,53 +1142,75 @@ def retrieval_terms(text: str, *, include_bigrams: bool = False) -> list[str]:
     return terms
 
 
+def _query_concepts(scientific_query: str) -> list[str]:
+    text = normalize_retrieval_match_text(scientific_query)
+    terms: list[str] = []
+
+    def add_literal(fragment: str) -> None:
+        for token in re.findall(r"[a-z0-9]+|[\u3400-\u4dbf\u4e00-\u9fff]+", fragment):
+            if _CJK_PATTERN.fullmatch(token):
+                if token in _CJK_ANCHOR_STOP_RUNS:
+                    continue
+                terms.extend(word for word in _CJK_FILLERS.split(token)
+                             if 2 <= len(word) <= 32 and word not in _CJK_ANCHOR_STOP_RUNS)
+            elif (3 <= len(token) <= 80 and token not in _RETRIEVAL_STOP_TERMS
+                  and token not in _QUERY_FILLERS and not token.isdigit()):
+                terms.append(token)
+
+    position = 0
+    for match in _CONCEPT_PATTERN.finditer(text):
+        add_literal(text[position:match.start()])
+        terms.append(_ALIAS_TO_CONCEPT[match.group()])
+        position = match.end()
+    add_literal(text[position:])
+    distinct = dict.fromkeys(terms)
+    if "object hallucination" in distinct:
+        distinct.pop("hallucination", None)
+    return list(distinct)
+
+
+def retrieval_concept_terms(text: str) -> list[str]:
+    """One vote per scientific concept; modifiers are fallback topics."""
+    terms = _query_concepts(split_query_intent(text)["scientific_query"])
+    return [term for term in terms if term not in _QUERY_MODIFIERS] or terms
+
+
+def match_retrieval_concepts(terms: list[str], text: str) -> list[str]:
+    """Match the original text, never adjacent aliases appended by expansion."""
+    document = normalize_retrieval_match_text(text)
+    return [
+        term for term in terms
+        if (_CONCEPT_MATCHERS[term].search(document) if term in _CONCEPT_MATCHERS
+            else re.search(_term_pattern(term), document))
+    ]
+
+
 def retrieval_anchor_terms(text: str) -> list[str]:
-    intent = split_query_intent(text)
-    normalized = normalize_retrieval_text(intent["scientific_query"])
+    """Surface anchors for answer verification, not independent coverage votes."""
+    scientific_query = split_query_intent(text)["scientific_query"]
     anchors: list[str] = []
-    for token in _LATIN_PATTERN.findall(normalized):
-        parts = [part for part in re.split(r"[-_]+", token) if part]
-        for part in parts:
-            if len(part) >= 3 and part not in _RETRIEVAL_STOP_TERMS and not part.isdigit():
-                anchors.append(part)
-        if len(parts) > 1:
-            phrase = " ".join(parts)
-            if phrase not in _RETRIEVAL_STOP_TERMS:
-                anchors.append(phrase)
-    for run in _CJK_PATTERN.findall(normalized):
-        aliases = [
-            english
-            for chinese, english_aliases in sorted(
-                _CJK_QUERY_ALIASES.items(),
-                key=lambda item: len(item[0]),
-                reverse=True,
-            )
-            if chinese in run
-            for english in english_aliases
-        ]
-        if aliases:
-            for alias in aliases:
-                anchors.append(alias)
-                anchors.extend(
-                    part
-                    for part in alias.split()
-                    if len(part) >= 3 and part not in _RETRIEVAL_STOP_TERMS
-                )
-        elif 2 <= len(run) <= 16:
-            if run not in _CJK_ANCHOR_STOP_RUNS:
-                anchors.append(run)
+    for concept in _query_concepts(scientific_query):
+        anchors.append(concept)
+        anchors.extend(part for part in concept.split() if part not in _RETRIEVAL_STOP_TERMS)
+        anchors.extend(alias for alias in _CONCEPT_ALIASES.get(concept, ())
+                       if _CJK_PATTERN.fullmatch(alias) and alias in scientific_query)
     return list(dict.fromkeys(anchors))
 
 
 def split_query_intent(question: str) -> dict[str, Any]:
     """Separate scientific retrieval content from answer-format instructions."""
     original = normalize_retrieval_text(question)
-    scientific_query = original
+    scientific_query = _PRIVATE_QUERY_TEXT.sub(" ", original)
     answer_constraints: list[str] = []
     for label, pattern in _QUERY_CONTROL_PATTERNS:
         if pattern.search(scientific_query):
             answer_constraints.append(label)
             scientific_query = pattern.sub(" ", scientific_query)
+    excluded = list(dict.fromkeys(
+        term for phrase in _EXCLUDED_TOPIC.findall(scientific_query)
+        for term in _query_concepts(phrase)
+    ))
+    scientific_query = _EXCLUDED_TOPIC.sub(" ", scientific_query)
     scientific_query = re.sub(
         r"^[\s,，、:：;；。.!！？?]*(?:请问|那么|因此|并且|以及|和|与)\s*",
         "",
@@ -1103,7 +1218,7 @@ def split_query_intent(question: str) -> dict[str, Any]:
         flags=re.IGNORECASE,
     )
     scientific_query = re.sub(r"[\s,，、:：;；。.!！？?]+", " ", scientific_query).strip()
-    lower = original.lower()
+    lower = scientific_query
     requested_facets = [
         facet
         for facet, markers in _REQUESTED_FACET_PATTERNS.items()
@@ -1111,6 +1226,7 @@ def split_query_intent(question: str) -> dict[str, Any]:
     ]
     return {
         "scientific_query": scientific_query,
+        "excluded_concepts": excluded,
         "answer_constraints": list(dict.fromkeys(answer_constraints)),
         "requested_facets": requested_facets,
     }
@@ -1372,7 +1488,7 @@ def retrieval_score_explanation(
 ) -> str:
     if retrieval_mode == "lexical_only":
         return (
-            "当前混合分等于关键词相关性分；结果仍须通过问题锚点覆盖门槛，"
+            "当前分数由 72% 关键词相关性与 28% 概念覆盖组成；结果仍须通过问题锚点覆盖门槛，"
             "该分数不是论文结论正确率。"
         )
     if provider and (
@@ -1384,7 +1500,7 @@ def retrieval_score_explanation(
             "相似度重排；lexical hash 不是语义 embedding，结果仍须通过证据门槛。"
         )
     return (
-        "外部语义模式的混合分由 45% 关键词相关性与 55% 向量相似度组成；"
+        "外部语义模式的混合分由 45% 关键词相关性、20% 概念覆盖与 35% 向量相似度组成；"
         "语义命中仍不代表论文结论正确，必须核对 citation 原文。"
     )
 
@@ -1503,6 +1619,10 @@ def _empty_retrieval_result(
         "answer_constraints": query_intent["answer_constraints"],
         "requested_facets": query_intent["requested_facets"],
         "query_anchor_terms": query_anchor_terms,
+        "fts_query": build_fts5_query(query) if query_anchor_terms else "",
+        "matched_concepts": [],
+        "missing_concepts": query_anchor_terms,
+        "rejected_by_min_score": 0,
         "rejected_by_relevance_gate": 0,
         "rejected_by_evidence_gate": 0,
         "supporting_hits": 0,

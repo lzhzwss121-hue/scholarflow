@@ -1177,6 +1177,7 @@ def sanitize_tool_result_data(data: dict[str, Any]) -> dict[str, Any]:
         "warnings",
         "errors",
         "relevance_coverage",
+        "search_trace",
         "evidence_quality",
         "artifact_id",
     }
@@ -1792,11 +1793,25 @@ def render_output_summary(outputs: dict[str, Any]) -> str:
     if not outputs:
         return "No structured tool outputs recorded."
     lines: list[str] = []
-    if "literature_search" in outputs:
+    unavailable: set[str] = set()
+    for tool in ("literature_search", "direction_review"):
+        trace = (outputs.get(tool) or {}).get("search_trace")
+        if isinstance(trace, dict):
+            if trace["status"] in {"blocked", "failed"}:
+                unavailable.add(tool)
+                lines.append(f"- {tool} [{trace['status']}]: {trace['query'] or '未发起检索'} · {trace['reason']}")
+                continue
+            lines.append(
+                f"- {tool} [{trace['status']}]: {trace['query'] or '未发起检索'} · "
+                f"{', '.join(trace['sources'])} · {trace['fallback_reason']}{trace['reason']} "
+                f"命中概念：{', '.join(trace['matched_concepts']) or '无'}；"
+                f"缺失概念：{', '.join(trace['missing_concepts']) or '无'}。"
+            )
+    if "literature_search" in outputs and "literature_search" not in unavailable:
         data = outputs["literature_search"]
         errors = len(data["errors"]) if isinstance(data.get("errors"), list) else "unknown"
         lines.append(f"- Literature Search: {data.get('paper_count', 'unknown')} papers, errors={errors}.")
-    if "direction_review" in outputs:
+    if "direction_review" in outputs and "direction_review" not in unavailable:
         data = outputs["direction_review"]
         lines.append(f"- Direction Review: {data.get('review_status', 'unknown')}, "
                      f"{data.get('paper_count', 'unknown')} cards, "

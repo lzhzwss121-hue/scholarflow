@@ -176,6 +176,72 @@ test("an older in-flight status cannot overwrite cancellation or restart polling
   expect(polls).toBe(1);
 });
 
+test("agent search diagnostics use observed queries, not task text or the plan, across reload", async ({ page }) => {
+  const trace = {
+    query: "image super-resolution hallucination", queries: ["image super-resolution hallucination", "restoration assessment"],
+    sources: ["arxiv", "openalex"], status: "partial", reason: "部分来源不可用",
+    matched_concepts: ["super-resolution"], missing_concepts: ["hallucination"], fallback_reason: "",
+  };
+  const observed = steps.map(step => {
+    if (step.tool === "literature_search") return { ...step, metrics: { tool_result_status: "partial", search_trace: trace } };
+    if (step.tool === "direction_review") return {
+      ...step, status: "done", metrics: { tool_result_status: "success", search_trace: {
+        ...trace, query: "restoration", queries: ["restoration"], status: "ok", reason: "",
+        fallback_reason: "任务未指定研究主题，使用项目关键词。", matched_concepts: ["restoration"], missing_concepts: [],
+      } },
+    };
+    return step;
+  });
+  const result = { ...terminal, steps: observed };
+  await page.route(`**/agent/runs/${runId}`, route => route.fulfill({ json: result }));
+  const { panel, executions } = await prepare(page, result);
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    const search = panel.getByLabel("文献检索记录");
+    await expect(search).toContainText("主检索式：image super-resolution hallucination");
+    await expect(search).toContainText("arXiv、OpenAlex");
+    await expect(search).toContainText("部分来源不可用");
+    await expect(search).toContainText("命中概念：super-resolution");
+    await expect(search).toContainText("缺失概念：hallucination");
+    await expect(search).toContainText("本轮任务");
+    await expect(search).not.toContainText("请根据我的研究方向");
+    await search.locator("summary").click();
+    await expect(search.getByText("restoration assessment", { exact: true })).toBeVisible();
+    const review = panel.getByLabel("方向精读检索记录");
+    await expect(review).toContainText("回退原因：任务未指定研究主题，使用项目关键词。");
+    await expect(review).toContainText("缺失概念：无");
+  }
+  expect(executions()).toBe(1);
+});
+
+test("agent search diagnostics distinguish failed, blocked, empty and unrecorded requests", async ({ page }) => {
+  for (const [status, expected] of [
+    ["failed", "检索失败"], ["blocked", "未发起检索"], ["empty", "未命中"], ["legacy", "未记录检索明细"],
+  ]) {
+    const trace = {
+      query: "private /Users/test/private.pdf", queries: ["api_key=secret_demo"], sources: ["arxiv", "hidden-id"],
+      status, reason: status === "blocked" ? "请明确检索主题" : "", fallback_reason: "",
+      matched_concepts: [], missing_concepts: ["token=secret_demo"],
+    };
+    const observed = steps.map(step => step.tool !== "literature_search" ? step : {
+      ...step, status: status === "failed" ? "failed" : "partial",
+      metrics: {
+        tool_result_status: status === "failed" ? "fatal_error" : "partial", paper_count: 0,
+        search_trace: status === "legacy" ? undefined : trace,
+      },
+    });
+    const { panel } = await prepare(page, { ...terminal, steps: observed });
+    const row = panel.locator(".agent-plan-row").filter({ hasText: "literature_search" });
+    await expect(row).toContainText(expected);
+    await expect(row).not.toContainText(/private\.pdf|secret_demo|hidden-id/);
+    if (status === "failed" || status === "blocked") await expect(row).not.toContainText(/未命中|返回 0 篇|命中概念/);
+    if (status === "blocked") await expect(row).toContainText("请明确检索主题");
+    await page.unrouteAll();
+    await page.evaluate(() => window.sessionStorage.clear());
+    await page.goto("about:blank");
+  }
+});
+
 test("refresh of a running task follows only its own plan; a replaced plan is never restored", async ({ page }) => {
   let polls = 0;
   let mismatch = false;

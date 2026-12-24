@@ -1518,11 +1518,21 @@ test("project switch clears project-specific retrieval state", async ({ page }) 
   await expect(page.locator(".workflow-inspector").getByText(projectWarning, { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "关闭研究轨迹" }).last().click();
 
-  await page.getByLabel("项目").selectOption(projectB.id);
+  await page.goto("/#paper-memory");
+  await page.getByLabel("原文 RAG 问题").fill("项目 A 论文问答");
+  await page.getByLabel("用户问题").fill("项目 A 记忆问题");
+  await page.getByLabel("项目", { exact: true }).selectOption(projectB.id);
+  await expect(page.getByLabel("原文 RAG 问题")).not.toHaveValue("项目 A 论文问答");
+  await expect(page.getByLabel("用户问题")).not.toHaveValue("项目 A 记忆问题");
+  await page.goto("/#paper-table");
   await expect(page.getByTestId("project-saved-paper-count")).toHaveText("项目已保存 0");
   await expect(page.getByTestId("current-search-returned-count")).toHaveText("当前检索返回 0");
   await expect(page.getByText(projectWarning, { exact: true })).toHaveCount(0);
   await expect(page.getByText("本次没有可展示论文")).toBeVisible();
+  await page.getByLabel("项目", { exact: true }).selectOption(projectA.id);
+  await page.goto("/#paper-memory");
+  await expect(page.getByLabel("原文 RAG 问题")).toHaveValue("项目 A 论文问答");
+  await expect(page.getByLabel("用户问题")).toHaveValue("项目 A 记忆问题");
 });
 
 test("created Chinese research workflow keeps uploaded full text after refresh and refuses unreliable memory", async ({ page }) => {

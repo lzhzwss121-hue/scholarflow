@@ -9,12 +9,13 @@ from typing import Any
 from scholarflow_api.abstract_translation import restore_abstract_presentation
 from scholarflow_api.literature import build_query_intent
 from scholarflow_api.rag_retrieval import (
-    matched_retrieval_anchors,
-    retrieval_anchor_terms,
+    LocalHashEmbeddingProvider,
+    match_retrieval_concepts,
+    retrieval_concept_terms,
+    retrieve_project_chunks,
     split_query_intent,
 )
 from scholarflow_api.text_utils import extract_terms, normalize_space, normalize_terms, score_term_overlap
-from scholarflow_api.rag_retrieval import retrieve_project_chunks
 
 RESEARCH_MEMORY_SCHEMA_VERSION = "research_memory_answer.v4"
 MIN_RELIABLE_MEMORY_SCORE = 0.28
@@ -588,6 +589,8 @@ def query_research_memory(
     top_k: int,
     now: str,
     direction: str = "",
+    *,
+    local_only: bool = False,
 ) -> ResearchMemoryAnswer:
     backfill_project_research_memory(connection, project_id, now)
     raw_retrieval = (
@@ -599,6 +602,7 @@ def query_research_memory(
             min_score=0.18,
             max_chunks_per_paper=2,
             refresh_embeddings=False,
+            provider=LocalHashEmbeddingProvider() if local_only else None,
         )
         if connection is not None
         else {}
@@ -610,8 +614,8 @@ def query_research_memory(
     for chunk in raw_retrieval.get("hits") or []:
         if not anchors or not (chunk.get("citation_id") and chunk.get("paper_id") and chunk.get("text")):
             continue
-        matched = matched_retrieval_anchors(anchors, chunk["text"])
-        if len(matched) / len(anchors) >= minimum_memory_query_coverage(len(anchors)):
+        matched = match_retrieval_concepts(anchors, chunk["text"])
+        if _has_topic_support(anchors, matched) and len(matched) / len(anchors) >= minimum_memory_query_coverage(len(anchors)):
             source_chunks.append(chunk)
             source_terms.update(matched)
     requested_direction = normalize_space(direction)
@@ -856,15 +860,16 @@ def search_memory_records(
 ) -> list[PaperMemoryHit]:
     terms = memory_query_terms(question)
     query_anchors = memory_query_anchor_terms(question)
+    excluded = split_query_intent(question)["excluded_concepts"]
     scored: list[PaperMemoryHit] = []
     for record in records:
+        refs = memory_evidence_refs(record)
+        if excluded and any(match_retrieval_concepts(excluded, text) for text in
+                            [record.get("title", ""), *(ref["text"] for ref in refs)]):
+            continue
         breakdown = score_memory_record(record, terms, question)
         if breakdown.total > 0 or allow_weak:
-            direct_evidence = " ".join(
-                reference.get("text", "")
-                for reference in memory_evidence_refs(record)
-            )
-            matched_query_terms = matched_retrieval_anchors(query_anchors, direct_evidence)
+            matched_query_terms = _memory_matches(query_anchors, refs)
             query_coverage = (
                 len(matched_query_terms) / len(query_anchors)
                 if query_anchors
@@ -887,21 +892,28 @@ def search_memory_records(
     return scored[:top_k]
 
 
+def _memory_matches(anchors: list[str], refs: list[dict[str, str]]) -> list[str]:
+    # A phrase cannot be assembled across two different snippets.
+    found = {term for ref in refs for term in match_retrieval_concepts(anchors, ref["text"])}
+    return [term for term in anchors if term in found]
+
+
+def _has_topic_support(anchors: list[str], matched: list[str]) -> bool:
+    # Baseline/dataset alone cannot establish relevance to a named topic.
+    topics = set(anchors) - MEMORY_FACET_TERMS.keys() - {"counterexample", "test", "comparison", "benchmark"}
+    return not topics or not topics.isdisjoint(matched)
+
+
 def is_reliable_memory_hit(hit: PaperMemoryHit, question: str) -> bool:
     if hit.score < MIN_RELIABLE_MEMORY_SCORE:
         return False
     query_anchors = memory_query_anchor_terms(question)
     if not query_anchors:
         return False
-    coverage = hit.query_coverage
-    if not hit.matched_query_terms:
-        direct_text = " ".join(
-            reference.get("text", "")
-            for reference in memory_evidence_refs(hit.memory)
-        )
-        matched = matched_retrieval_anchors(query_anchors, direct_text)
-        coverage = len(matched) / len(query_anchors)
-    return coverage >= minimum_memory_query_coverage(len(query_anchors))
+    matched = hit.matched_query_terms or _memory_matches(query_anchors, memory_evidence_refs(hit.memory))
+    if not _has_topic_support(query_anchors, matched):
+        return False
+    return len(matched) / len(query_anchors) >= minimum_memory_query_coverage(len(query_anchors))
 
 
 def minimum_memory_query_coverage(anchor_count: int) -> float:
@@ -917,7 +929,7 @@ def minimum_memory_query_coverage(anchor_count: int) -> float:
 def memory_query_anchor_terms(question: str) -> list[str]:
     return [
         term
-        for term in retrieval_anchor_terms(question)
+        for term in retrieval_concept_terms(question)
         if term.casefold() not in MEMORY_QUERY_STOP_ANCHORS
     ]
 
@@ -1080,7 +1092,7 @@ def best_memory_facet_evidence_ref(
         matched_facet_terms = matched_memory_facet_terms(text, facet)
         if not matched_facet_terms:
             continue
-        matched_anchors = matched_retrieval_anchors(anchors, text)
+        matched_anchors = match_retrieval_concepts(anchors, text)
         source_bonus = 0.4 if reference.get("source") == "pdf.full_text" else 0.0
         section_bonus = (
             0.2
