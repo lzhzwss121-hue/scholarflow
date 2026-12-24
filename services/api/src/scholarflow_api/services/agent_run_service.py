@@ -13,12 +13,13 @@ from scholarflow_api.agent_core import (
     ToolContext,
     ToolResult,
     PlanRevisionCandidate,
-    find_forbidden_model_fields,
+    validate_tool_arguments,
     get_model_provider,
     qualify_tool_result,
     sanitize_agent_payload,
     validate_workflow_plan,
 )
+from scholarflow_api.agent_search_scope import unresolved_measurements
 from scholarflow_api.api_helpers import (
     artifact_ref,
     build_warning_summary_metrics,
@@ -61,6 +62,7 @@ from scholarflow_api.services.agent_plan_service import (
 from scholarflow_api.services.agent_tool_service import (
     build_agent_tool_registry,
 )
+from scholarflow_api.services import agent_search_attempts as searches
 from scholarflow_api.services.agent_report_service import (
     publish_report, report_row, resolve_report, saved_report_id,
 )
@@ -355,7 +357,7 @@ def agent_workflow_steps(
                     for error in errors
                 ],
                 updated_at=updated_at,
-                artifacts=[artifact] if artifact else [],
+                artifacts=literature_output.get("artifacts") or ([artifact] if artifact else []),
             )
         )
 
@@ -643,6 +645,11 @@ def persist_agent_run_progress(
     if status == "running" and not plan.get("started_at"):
         plan["started_at"] = updated_at
     if status in TERMINAL_AGENT_RUN_STATUSES:
+        if status in {"failed", "cancelled"}:
+            state = _bounded_state(plan)
+            state["stop_reason"] = "用户取消" if status == "cancelled" else "执行失败"
+            if state.get("search_history") and not state["search_history"][-1]["stop_reason"]:
+                state["search_history"][-1]["stop_reason"] = state["stop_reason"]
         plan["completed_at"] = str(
             plan.get("completed_at") or updated_at
         )
@@ -724,6 +731,7 @@ def agent_status_response_from_run(
         else []
     )
     return AgentRunStatusResponse(
+        **searches.audit_projection(plan),
         run_id=str(run_dict["id"]),
         project_id=run_dict["project_id"],
         plan_artifact_id=run_dict.get("plan_artifact_id"),
@@ -803,6 +811,10 @@ def execute_response_from_status(
     status: AgentRunStatusResponse,
 ) -> AgentExecuteResponse:
     return AgentExecuteResponse(
+        action_mode=status.action_mode,
+        search_history=status.search_history,
+        plan_revisions=status.plan_revisions,
+        stop_reason=status.stop_reason,
         run_id=status.run_id,
         project_id=status.project_id,
         plan_artifact_id=status.plan_artifact_id,
@@ -970,6 +982,20 @@ def restore_bounded_checkpoint(
     )
     if checkpoint_progress <= current_progress:
         return
+    # A later checkpoint may add observations, never erase committed ones
+    # or grant new limits.
+    for key in ("search_history", "trace", "revision_history"):
+        prefix = current.get(key) or []
+        snapshot = checkpoint_state.get(key) or []
+        if len(snapshot) < len(prefix):
+            return
+        if key == "search_history" and any(a.get("step_id") != b.get("step_id")
+                                           for a, b in zip(prefix, snapshot)):
+            return
+    checkpoint_state = dict(checkpoint_state)
+    checkpoint_state["budgets"] = current["budgets"]
+    for key in ("model_calls", "runtime_seconds_used", "estimated_cost_usd", "replans", "plan_revision_count"):
+        checkpoint_state[key] = max(current.get(key) or 0, checkpoint_state.get(key) or 0)
     # Checkpoints contain already-sanitized observations. Applying the LLM
     # prompt depth/length limits here would truncate the recoverable trace.
     plan["bounded_agent"] = checkpoint_state
@@ -1087,6 +1113,7 @@ def _step_for_tool(plan: dict[str, Any], tool_name: str) -> dict[str, Any] | Non
         (
             step for step in plan.get("steps", []) or []
             if isinstance(step, dict) and str(step.get("tool") or "") == tool_name
+            and step.get("status") in {"queued", "running"}
         ),
         None,
     )
@@ -1138,6 +1165,10 @@ def _eligible_agent_tools(
             eligible.append(tool)
         elif tool == "update_timeline" and context.artifact_id:
             eligible.append(tool)
+    state = plan.get("bounded_agent") or {}
+    if (registry.has(searches.SEARCH) and searches.SEARCH not in eligible
+            and searches.next_search(context, state)[0]):
+        eligible.append(searches.SEARCH)
     return eligible
 
 
@@ -1164,32 +1195,24 @@ def _agent_observation(
     state: dict[str, Any],
     context: ToolContext,
 ) -> dict[str, Any]:
-    return {
-        "research_task": context.task[:1000],
-        "project_context": {
-            "title": str(context.project.get("title") or "")[:300],
-            "keyword": str(context.project.get("keyword") or "")[:500],
-            "field": str(context.project.get("field") or "")[:200],
-        },
-        "last_tool_result": sanitize_agent_payload(state.get("last_observation")),
-        "completed_or_attempted_tools": sorted(context.outputs),
-        "paper_count": len(context.papers),
-        "artifact_created": bool(context.artifact_id),
-        "consecutive_failures": int(state.get("consecutive_failures") or 0),
-    }
+    result = searches.observation(state, context)
+    result["remaining_budgets"] = _remaining_budgets(
+        state, _agent_budgets(state), float(state.get("runtime_seconds_used") or 0),
+    )
+    return result
 
 
 def _validate_runtime_decision(
     decision: AgentActionDecision,
     eligible_tools: set[str],
 ) -> None:
-    forbidden = find_forbidden_model_fields(decision.arguments)
-    if forbidden:
-        raise ValueError(
-            "agent_action_forbidden_control_fields: " + ", ".join(sorted(forbidden))
-        )
-    if decision.arguments:
-        raise ValueError("agent_action_arguments_not_allowed")
+    validate_tool_arguments(decision.tool if decision.action == "tool" else "", decision.arguments)
+    if decision.action != "tool" and (decision.tool or decision.replan):
+        raise ValueError("agent_action_non_tool_must_not_select_tool")
+    if not isinstance(decision.replan, bool):
+        raise ValueError("agent_action_replan_invalid")
+    if decision.action == "fallback" and decision.audit and decision.audit.response_status == "invalid_response":
+        raise ValueError("invalid_provider_action")
     if decision.action == "tool" and decision.tool not in eligible_tools:
         raise ValueError(
             f"agent_action_tool_not_allowed: {decision.tool or '<empty>'}"
@@ -1204,6 +1227,7 @@ def _append_agent_trace(
     observation: dict[str, Any],
     decision: AgentActionDecision | None,
     result: dict[str, Any],
+    step_id: str = "",
 ) -> None:
     trace = state.get("trace")
     if not isinstance(trace, list):
@@ -1212,6 +1236,7 @@ def _append_agent_trace(
     trace.append(
         {
             "index": len(trace) + 1,
+            "step_id": step_id,
             "recorded_at": utc_now(),
             "observation": sanitize_agent_payload(observation),
             "reasoning_summary": (
@@ -1333,6 +1358,7 @@ def _attempt_plan_revision(
     elapsed: float,
     trigger: str,
     preferred_tool: str = "",
+    attempt: dict | None = None,
 ) -> Any:
     previous = remaining_plan_steps(plan)
     source_observation = state.get("last_observation")
@@ -1349,19 +1375,29 @@ def _attempt_plan_revision(
         callable(proposal)
         and int(state.get("model_calls") or 0) < budgets.max_model_calls
     )
-    if can_call_model:
+    if trigger in {"evidence_gap", "local_retry"} and attempt:
+        # Only the server can mint and prioritize an additional attempt.
+        candidate = PlanRevisionCandidate(
+            reason=attempt["detail"],
+            revised_remaining_step_ids=[attempt["id"], *(
+                s["id"] for s in previous if s["id"] != attempt["id"]
+            )],
+            retry_step_ids=[attempt["id"]],
+        )
+    elif can_call_model:
         state["model_calls"] = int(state.get("model_calls") or 0) + 1
         try:
             candidate = proposal(
                 observation,
-                previous,
+                [{key: s[key] for key in ("id", "tool", "status", "attempt_of", "kind") if key in s}
+                 for s in previous],
                 registry.describe(),
                 _remaining_budgets(state, budgets, elapsed),
             )
             if not isinstance(candidate, PlanRevisionCandidate):
                 raise ValueError("plan_revision_candidate_invalid")
-        except Exception as error:
-            fallback_reason = f"invalid_plan_revision_candidate:{error}"
+        except Exception:
+            fallback_reason = "invalid_plan_revision_candidate"
     else:
         fallback_reason = (
             "max_model_calls_budget_reached"
@@ -1442,6 +1478,19 @@ def _attempt_plan_revision(
             }
         )
     apply_accepted_plan_revision(plan, stored_revision)
+    accepted = stored_revision.validation_result.get("status") == "accepted"
+    if not already_recorded:
+        history[-1]["applied"] = accepted and (
+            [s["id"] for s in remaining_plan_steps(plan)] == stored_revision.plan_diff["revised_order"]
+        )
+    if attempt is not None:
+        if accepted and attempt["id"] in stored_revision.plan_diff["revised_order"]:
+            attempt["revision_id"] = stored_revision.revision_id
+            if trigger == "evidence_gap":
+                state["pending_step_id"] = attempt["id"]
+        else:
+            # A rejected revision never grants another invocation.
+            attempt["status"] = "blocked"
     state["needs_replan"] = False
     state["needs_plan_revision"] = False
     validation_status = str(
@@ -1538,6 +1587,8 @@ def _stop_bounded_agent(
 ) -> dict[str, Any]:
     _mark_remaining_steps(plan, "blocked")
     state["stop_reason"] = reason
+    if state.get("search_history") and not state["search_history"][-1]["stop_reason"]:
+        state["search_history"][-1]["stop_reason"] = reason
     # Keep last_observation intact: a safe stop is not a tool result.
     summary = f"partial: {reason}"
     if _evidence_status(context.outputs) == "no_reliable_hit":
@@ -1578,12 +1629,16 @@ def _finalize_bounded_agent(
         for step in plan["steps"]
     )
     final_status = str(summary["status"])
-    if incomplete or evidence not in {"reliable", "relevant_readings"}:
+    state = _bounded_state(plan)
+    if (incomplete or evidence not in {"reliable", "relevant_readings"}
+            or unresolved_measurements(state)):
         final_status = "partial"
     elif final_status == "completed" and plan.get("execution_warnings"):
         final_status = "completed_with_warnings"
     summary_text = f"{final_status}: evidence={evidence}; intermediate artifacts={len(context.artifacts)}."
     plan["report_status"] = "final"
+    state["stop_reason"] = ("已写入时间线并生成报告" if "update_timeline" in context.outputs
+                            else "已保存报告，未执行剩余步骤")
     persist_agent_run_progress(
         connection, run_id, plan, final_status, commit=False,
         outputs=context.outputs, papers=context.papers, artifacts=context.artifacts,
@@ -1612,6 +1667,23 @@ def _run_tool_step(
     step = _step_for_tool(plan, tool_name)
     if step is None:
         raise RuntimeError(f"Missing plan step for allowlisted tool {tool_name}")
+    context.step_id = step["id"]
+    if plan["execution_mode"] == "bounded_observe_reason_act":
+        state["pending_step_id"] = step["id"]
+    context.missing_targets = step.get("missing_targets")
+    context.arguments = dict(step.get("arguments") or decision.arguments)
+    if context.arguments:
+        step["arguments"] = context.arguments
+    if tool_name != searches.SEARCH and state.get("search_history"):
+        last_search = state["search_history"][-1]
+        if not last_search["stop_reason"]:
+            last_search["stop_reason"] = "未选择补检，保留缺项"
+    history = state["revision_history"]
+    if history and history[-1].get("applied") and not history[-1].get("first_attempted_step_id"):
+        entry = history[-1]
+        entry["first_attempted_step_id"] = step["id"]
+    previous = context.outputs.get(tool_name, {})
+    prior_papers = context.papers
     mark_plan_step_by_id(plan, str(step.get("id") or ""), "running")
     insert_tool_event(
         connection,
@@ -1637,12 +1709,26 @@ def _run_tool_step(
         tool_name,
         min(90, 10 + int(state.get("steps_executed") or 0) * 10),
     )
+    if execution is not None:
+        execution.raise_if_cancelled()
+    if agent_cancellation_requested(connection, run_id):
+        raise JobCancelled(f"Agent run {run_id} cancelled")
     result = _execute_tool(connection, registry, tool_name, context, run_dict)
     state["runtime_seconds_used"] = round(prior_runtime_seconds + time.monotonic() - started, 3)
     state["steps_executed"] = int(state.get("steps_executed") or 0) + 1
     _apply_tool_result(context, plan, result)
     result_observation = result.to_observation()
     state["last_observation"] = result_observation
+    state.pop("pending_step_id", None)
+    if history and history[-1].get("first_attempted_step_id") == step["id"]:
+        entry = history[-1]
+        if (entry["plan_diff"].get("revised_order") or [None])[0] == step["id"]:
+            entry["executed_step_id"] = step["id"]
+    if tool_name == searches.SEARCH:
+        searches.record_search(context, state, step, result, previous, prior_papers)
+    if result.status == "retryable_error":
+        step["status"] = "failed"
+        state["retry_parent"] = step["id"]
     if result.status in {"retryable_error", "fatal_error"}:
         state["consecutive_failures"] = int(
             state.get("consecutive_failures") or 0
@@ -1658,6 +1744,7 @@ def _run_tool_step(
         observation=observation,
         decision=decision,
         result=result_observation,
+        step_id=step["id"],
     )
     event_status = {
         "success": "done",
@@ -1733,6 +1820,7 @@ def run_bounded_agent_loop(
         resolved_provider_factory = provider_factory or get_model_provider
         registry = resolved_registry_factory(connection)
         validate_workflow_plan(plan, registered_tools=registry.names())
+        state["action_mode"] = "model"
         for step in plan.get("steps", []) or []:
             if isinstance(step, dict) and step.get("status") == "running":
                 step["status"] = "queued"
@@ -1766,7 +1854,7 @@ def run_bounded_agent_loop(
             if last.get("status") == "fatal_error":
                 return _stop_bounded_agent(
                     connection, run_dict, plan, context, state, execution=execution,
-                    reason=f"fatal tool error in {last.get('tool')}: {last.get('summary')}",
+                    reason=f"fatal tool error in {last.get('tool')}",
                 )
             # A crash after the timeline checkpoint must resume at publication,
             # without spending another action or incorrectly hitting the step cap.
@@ -1781,6 +1869,7 @@ def run_bounded_agent_loop(
                 )
             if (
                 int(state.get("model_calls") or 0) >= budgets.max_model_calls
+                and not state.get("pending_step_id")
                 and not state.get("needs_plan_revision")
                 and not state.get("needs_replan")
             ):
@@ -1801,7 +1890,7 @@ def run_bounded_agent_loop(
                 )
 
             eligible = _eligible_agent_tools(plan, context, registry)
-            if not eligible:
+            if not eligible and not state.get("needs_plan_revision"):
                 if context.artifact_id:
                     return _finalize_bounded_agent(
                         connection, run_dict, project, plan, context, execution=execution,
@@ -1814,6 +1903,28 @@ def run_bounded_agent_loop(
                 )
 
             observation = _agent_observation(state, context)
+            if pending_id := state.get("pending_step_id"):
+                # The action was already selected, audited and charged before the
+                # checkpoint. Resume only that same uncommitted step.
+                pending = next((s for s in plan["steps"] if s["id"] == pending_id), None)
+                try:
+                    if not pending or pending["status"] != "queued":
+                        raise ValueError("stale pending step")
+                    recovered = AgentActionDecision(
+                        "tool", pending["tool"], arguments=pending.get("arguments") or {},
+                        reasoning_summary="resume approved action",
+                    )
+                    _validate_runtime_decision(recovered, set(eligible))
+                    if recovered.tool == searches.SEARCH:
+                        searches.scoped_arguments(context, state, recovered.arguments, pending)
+                except ValueError:
+                    return _stop_bounded_agent(
+                        connection, run_dict, plan, context, state, execution=execution,
+                        reason="pending action no longer authorized",
+                    )
+                _run_tool_step(connection, run_dict, context, registry, execution, recovered,
+                               observation, started, prior_runtime_seconds)
+                continue
             provider = resolved_provider_factory()
             revision_handled = False
             if state.get("needs_plan_revision") or state.get("needs_replan"):
@@ -1835,6 +1946,10 @@ def run_bounded_agent_loop(
                         connection, run_dict, plan, context, state,
                         execution=execution, reason="max_plan_revisions budget reached",
                     )
+                parent_id = state.pop("retry_parent", None)
+                failed = next((s for s in plan["steps"] if s["id"] == parent_id), None)
+                retry = (searches.authorize_attempt(plan, failed, "retry", failed.get("arguments", {}))
+                         if failed else None)
                 _attempt_plan_revision(
                     connection=connection,
                     execution=execution,
@@ -1848,6 +1963,7 @@ def run_bounded_agent_loop(
                     observation=observation,
                     elapsed=elapsed,
                     trigger="retryable_tool_result",
+                    attempt=retry,
                 )
                 revision_handled = True
                 eligible = _eligible_agent_tools(plan, context, registry)
@@ -1862,6 +1978,14 @@ def run_bounded_agent_loop(
                         connection, run_dict, plan, context, state,
                         execution=execution, reason="max_model_calls budget reached after plan revision",
                     )
+                elapsed = prior_runtime_seconds + time.monotonic() - started
+                state["runtime_seconds_used"] = round(elapsed, 3)
+                if (elapsed >= budgets.max_runtime_seconds or
+                        (budgets.max_cost_usd is not None and state["estimated_cost_usd"] >= budgets.max_cost_usd)):
+                    return _stop_bounded_agent(
+                        connection, run_dict, plan, context, state, execution=execution,
+                        reason="runtime or model cost budget reached after plan revision",
+                    )
             descriptions = {
                 item["name"]: item["description"]
                 for item in registry.describe()
@@ -1872,18 +1996,34 @@ def run_bounded_agent_loop(
                 for name in eligible
             ]
             state["model_calls"] = int(state.get("model_calls") or 0) + 1
+            observation["eligible_tools"] = list(eligible)
+            observation["remaining_budgets"] = _remaining_budgets(state, budgets, elapsed)
+            supplement = False
+            context.arguments = {}
             try:
                 decision = provider.choose_next_action(
                     observation,
                     allowed,
                     _remaining_budgets(state, budgets, elapsed),
                 )
+                if decision.audit is not None:
+                    insert_model_call_audit(
+                        connection, project_id=str(run_dict["project_id"]),
+                        run_id=run_id, audit=decision.audit.to_dict(),
+                    )
+                    state["estimated_cost_usd"] = round(
+                        float(state["estimated_cost_usd"]) + float(decision.audit.estimated_cost_usd or 0), 8,
+                    )
                 _validate_runtime_decision(decision, set(eligible))
-            except Exception as error:
+                if decision.tool == searches.SEARCH:
+                    current = _step_for_tool(plan, decision.tool)
+                    context.arguments = searches.scoped_arguments(context, state, decision.arguments, current)
+                    supplement = current is None
+            except Exception:
                 state["runtime_seconds_used"] = round(prior_runtime_seconds + time.monotonic() - started, 3)
                 rejection = {
                     "status": "fatal_error",
-                    "summary": f"model action rejected: {error}",
+                    "summary": "model action rejected: invalid or out-of-scope action",
                 }
                 _append_agent_trace(
                     state,
@@ -1891,37 +2031,37 @@ def run_bounded_agent_loop(
                     decision=None,
                     result=rejection,
                 )
-                state["fallback_reason"] = "invalid_or_unregistered_model_action"
-                plan["execution_mode"] = "deterministic_tool_graph"
-                persist_agent_run_progress(
-                    connection,
-                    run_id,
-                    plan,
-                    "running", execution=execution,
-                    outputs=context.outputs,
-                    papers=context.papers,
-                    artifacts=context.artifacts,
-                    warnings=[rejection["summary"]],
-                    run_status_summary="fallback: rejected model action.",
-                )
-                _bounded_checkpoint(execution, plan, state, "fallback", 10)
-                return {"run_id": run_id, "status": "running", "fallback": True}
-
-            if decision.audit is not None:
-                audit = decision.audit.to_dict()
-                insert_model_call_audit(
-                    connection,
-                    project_id=str(run_dict["project_id"]),
-                    run_id=run_id,
-                    audit=audit,
-                )
-                state["estimated_cost_usd"] = round(
-                    float(state.get("estimated_cost_usd") or 0.0)
-                    + float(decision.audit.estimated_cost_usd or 0.0),
-                    8,
+                return _stop_bounded_agent(
+                    connection, run_dict, plan, context, state,
+                    execution=execution, reason=rejection["summary"],
                 )
 
-            if decision.replan and not revision_handled:
+            elapsed = prior_runtime_seconds + time.monotonic() - started
+            state["runtime_seconds_used"] = round(elapsed, 3)
+            if elapsed >= budgets.max_runtime_seconds:
+                return _stop_bounded_agent(
+                    connection, run_dict, plan, context, state,
+                    execution=execution, reason="max_runtime_seconds budget reached after model action",
+                )
+            if budgets.max_cost_usd is not None and state["estimated_cost_usd"] >= budgets.max_cost_usd:
+                return _stop_bounded_agent(
+                    connection, run_dict, plan, context, state,
+                    execution=execution, reason="optional model cost budget reached",
+                )
+            if supplement:
+                parent = next(s for s in plan["steps"] if s["id"] == state["search_history"][-1]["step_id"])
+                attempt = searches.authorize_attempt(plan, parent, "supplement", context.arguments)
+                revision = _attempt_plan_revision(
+                    connection=connection, execution=execution, run_dict=run_dict, plan=plan,
+                    state=state, context=context, registry=registry, provider=provider, budgets=budgets,
+                    observation=observation, elapsed=elapsed, trigger="evidence_gap", attempt=attempt,
+                )
+                if revision.validation_result["status"] != "accepted":
+                    return _stop_bounded_agent(
+                        connection, run_dict, plan, context, state,
+                        execution=execution, reason="supplement revision rejected",
+                    )
+            elif decision.replan and not revision_handled:
                 if int(
                     state.get("plan_revision_count")
                     or state.get("replans")
@@ -1966,6 +2106,11 @@ def run_bounded_agent_loop(
                     continue
 
             # A model response (or revision) can itself exhaust the deadline.
+            if budgets.max_cost_usd is not None and state["estimated_cost_usd"] >= budgets.max_cost_usd:
+                return _stop_bounded_agent(
+                    connection, run_dict, plan, context, state, execution=execution,
+                    reason="optional model cost budget reached after plan revision",
+                )
             elapsed = prior_runtime_seconds + time.monotonic() - started
             state["runtime_seconds_used"] = round(elapsed, 3)
             if elapsed >= budgets.max_runtime_seconds:
@@ -1979,6 +2124,7 @@ def run_bounded_agent_loop(
                 )
 
             if decision.action == "fallback":
+                state["action_mode"] = "fallback"
                 state["fallback_reason"] = (
                     decision.audit.fallback_reason
                     if decision.audit is not None
@@ -2021,6 +2167,9 @@ def run_bounded_agent_loop(
                     connection, run_dict, project, plan, context, execution=execution,
                 )
 
+            if decision.tool == searches.SEARCH and context.arguments:
+                step = _step_for_tool(plan, decision.tool)
+                step["arguments"] = context.arguments
             _run_tool_step(
                 connection, run_dict, context, registry, execution, decision,
                 observation, started, prior_runtime_seconds,
@@ -2088,6 +2237,7 @@ def run_deterministic_agent_loop(
         context = _build_agent_context(connection, run, project, plan)
         registry = (registry_factory or build_agent_tool_registry)(connection)
         steps = validate_workflow_plan(plan, registered_tools=registry.names())
+        state.setdefault("action_mode", "local")
         if not plan.get("user_confirmed"):
             return _stop_bounded_agent(
                 connection, run, plan, context, state, execution=execution, reason="user confirmation required",
@@ -2113,17 +2263,31 @@ def run_deterministic_agent_loop(
             if last.get("status") == "fatal_error":
                 return _stop_bounded_agent(
                     connection, run, plan, context, state, execution=execution,
-                    reason=f"fatal tool error in {last.get('tool')}: {last.get('summary')}",
+                    reason=f"fatal tool error in {last.get('tool')}",
                 )
             if (context.outputs.get("update_timeline") or {}).get("tool_result_status") == "success":
-                break
-            eligible = _eligible_agent_tools(plan, context, registry)
-            if not eligible:
                 break
             if state["steps_executed"] >= budgets.max_steps:
                 return _stop_bounded_agent(
                     connection, run, plan, context, state, execution=execution, reason="max_steps budget reached",
                 )
+            if state.get("retry_parent"):
+                if state["plan_revision_count"] >= budgets.max_replans:
+                    return _stop_bounded_agent(
+                        connection, run, plan, context, state, execution=execution,
+                        reason="max_plan_revisions budget reached",
+                    )
+                parent_id = state.pop("retry_parent")
+                parent = next(s for s in plan["steps"] if s["id"] == parent_id)
+                retry = searches.authorize_attempt(plan, parent, "retry", parent.get("arguments", {}))
+                _attempt_plan_revision(
+                    connection=connection, execution=execution, run_dict=run, plan=plan, state=state,
+                    context=context, registry=registry, provider=None, budgets=budgets, elapsed=elapsed,
+                    observation=_agent_observation(state, context), trigger="local_retry", attempt=retry,
+                )
+            eligible = _eligible_agent_tools(plan, context, registry)
+            if not eligible:
+                break
             decision = AgentActionDecision("tool", eligible[0], reasoning_summary="deterministic tool order")
             result = _run_tool_step(
                 connection, run, context, registry, execution, decision,

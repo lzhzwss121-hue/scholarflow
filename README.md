@@ -4,7 +4,9 @@
 
 ScholarFlow 将“输入研究方向”推进为一条可持续的研究流程：检索论文、阅读证据、建立项目记忆、分析研究空白，并生成可核验的实验计划。它不是论文搜索框，也不会把摘要包装成全文结论。
 
-默认入口称为 **Bounded Research Agent**：用户确认后，具备 tool-call 能力的 provider 在预算和 ToolRegistry allowlist 内执行 Observe → Reason → Act；本地 provider 或模型调用失败时回退到固定、可恢复的确定性工具图。它不是无限自治 Agent。证据等级、引用完整性、状态机、拒答和 Experiment readiness 始终由确定性代码决定。
+默认入口称为 **Bounded Research Agent**：用户确认后，支持动作选择的模型可在预算和工具白名单内执行 Observe → Reason → Act。本地模型或服务不可用时走固定、可恢复的工具图；非法动作直接停止。证据等级、引用完整性、状态机、拒答和 Experiment readiness 由确定性代码决定。
+
+模型可在原任务约束内选择补检。例如首轮摘要只给出 SwinIR 在 Set5 ×4 的 PSNR，可以只补查同条件下的 SSIM。检索记录区分首检、补检、失败重试，显示实际新增覆盖、未答项、冲突、修订是否采纳和执行。仅命中摘要不等于核实全文，也不表示实验已就绪。参见[阶段 07 五组对照](docs/phase-07-evaluation.md)。
 
 Agent 面板区分中间文件、草稿与最终报告。同一标签页刷新时按项目和运行编号读取状态，不自动重跑。只有 `report_status=final` 才返回正式报告；`draft` 表示尚未发布，`missing` 表示未生成，`unknown` 表示归属或快照无法核实。**有报告不等于研究成功**：例如零命中也可以生成 `partial` 报告，请分别核对证据与实验就绪状态。详见[报告与恢复验收](docs/phase-03-evaluation.md)。
 
@@ -257,6 +259,8 @@ npm run eval:agent:live -- \
 `/private/tmp`；报告不保存请求头或 key，并在结束后扫描报告、数据库和结果
 artifact。模型与 endpoint 采用 fail-closed allowlist，普通单元测试只使用本地
 mock Provider，因此该 smoke 不属于普通 CI。
+
+验收分别检查控制流、逐字摘录与引文绑定、敏感信息扫描。记录了修订不等于已采纳；还需核对实际执行顺序。显式实跑若有缺项、未执行或未通过，命令返回非零。脚本注入的模型标记为 `provider_mode=injected`，不计作外部调用。
 
 ## Gap Board 与 Experiment Plan
 

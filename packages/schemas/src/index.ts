@@ -663,6 +663,8 @@ export interface ApiRagEvaluationListResponse {
 export type ApiAgentPlanRequest = ApiSchema<"AgentPlanRequest">;
 export type ApiAgentExecuteRequest = ApiSchema<"AgentExecuteRequest">;
 export type ApiAgentSearchTrace = ApiSchema<"AgentSearchTrace">;
+export type ApiAgentSearchAttempt = ApiSchema<"AgentSearchAttempt">;
+export type ApiAgentRevisionSummary = ApiSchema<"AgentRevisionSummary">;
 export type ApiAgentRunStatus = "planned" | "running" | "completed" | "completed_with_warnings" | "partial" | "failed" | "cancelled";
 export interface ApiAgentPlanStep {
     id: string;
@@ -702,6 +704,10 @@ export interface ApiAgentPlanResponse {
     artifact: ApiArtifact;
 }
 interface ApiAgentReportBinding {
+    action_mode?: ApiSchema<"AgentRunStatusResponse">["action_mode"];
+    search_history?: ApiAgentSearchAttempt[];
+    plan_revisions?: ApiAgentRevisionSummary[];
+    stop_reason?: string;
     project_id?: string;
     plan_artifact_id?: string | null;
     result_artifact_id?: string | null;

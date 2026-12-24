@@ -10,6 +10,7 @@ from scholarflow_api.agent_core import (
     build_mock_papers,
 )
 from scholarflow_api.agent_search_intent import build_agent_search_intent
+from scholarflow_api.agent_search_scope import scoped_search_intent, search_arguments, search_facts
 from scholarflow_api.agent_search_trace import SearchLog, search_json, search_markdown
 from scholarflow_api.api_helpers import (
     build_warning_summary_metrics,
@@ -89,13 +90,15 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
 
     def literature_search_tool(context: ToolContext) -> ToolResult:
         intent = build_agent_search_intent(context.task, context.project)
-        log = SearchLog(intent)
         if intent.blocked_reason:
-            return _unavailable_search("literature_search", log.trace([]))
+            return _unavailable_search("literature_search", SearchLog(intent).trace([]))
+        params = search_arguments(context.task, context.project, context.arguments, missing=context.missing_targets)
+        intent = scoped_search_intent(intent, params, exact=bool(context.arguments) or context.missing_targets is not None)
+        log = SearchLog(intent)
         result = search_literature(
             intent.query,
-            max_results=12,
-            sources=["arxiv", "openalex"],
+            max_results=params["max_results"],
+            sources=params["sources"],
             agent_intent=intent,
         )
         log.record(result)
@@ -114,10 +117,12 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             context.project["id"],
             paper_ids,
         )
+        facts = search_facts(context.task, context.project, papers)
+        suffix = f"_{context.step_id}" if context.step_id and context.step_id != "literature_search" else ""
         artifact = insert_artifact_row(
             connection=connection,
             project_id=context.project["id"],
-            title=f"agent_literature_search_{context.run_id}.md",
+            title=f"agent_literature_search_{context.run_id}{suffix}.md",
             kind="markdown",
             content_markdown=render_paper_table_markdown(result) + search_markdown(trace),
             content_json=search_json(render_paper_table_json(result), trace),
@@ -147,6 +152,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             },
             data={
                 "search_trace": trace,
+                "search_facts": facts,
                 "papers": papers,
                 "artifact_id": artifact["id"],
                 "artifact": artifact,
@@ -158,6 +164,11 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
 
     def direction_review_tool(context: ToolContext) -> ToolResult:
         intent = build_agent_search_intent(context.task, context.project)
+        history = context.plan.get("bounded_agent", {}).get("search_history", [])
+        if history and history[-1].get("sources"):
+            intent.sources = tuple(s for s in intent.sources if s in history[-1]["sources"])
+            if not intent.sources:
+                intent.blocked_reason = "前次检索与精读范围没有共同的已授权来源。"
         log = SearchLog(intent)
         if intent.blocked_reason:
             return _unavailable_search("direction_review", log.trace([]))

@@ -218,12 +218,19 @@ test("real worker publishes one bound Agent report and reload does not replay it
   const search = report.tool_outputs.literature_search.search_trace;
   expect(search.query).toMatch(/hallucination/i);
   expect(search.queries.length).toBeGreaterThan(0);
+  expect(status.action_mode).toBe("local");
+  expect(status.search_history).toMatchObject([{ kind: "initial", query: search.query }]);
+  expect(status.plan_revisions).toEqual([]);
   for (const reload of [false, true]) {
     if (reload) await page.reload();
     await expect(panel.getByTestId("agent-report")).toHaveText(`最终报告：${status.artifact.title}`);
     await expect(panel.locator(".run-status")).toHaveText(status.status);
     await expect(panel.getByTestId("agent-evidence")).toContainText(evidence_status);
     await expect(panel.getByTestId("agent-experiment")).toContainText(experiment_status);
+    const history = panel.getByLabel("检索与决策记录");
+    await expect(history).toContainText("本地固定流程");
+    await expect(history.getByLabel("第 1 次检索")).toContainText(search.query);
+    await expect(history).not.toContainText("模型决策");
     const trace = panel.getByLabel("文献检索记录");
     await expect(trace).toContainText(`主检索式：${search.query}`);
     await expect(trace).toContainText("arXiv、OpenAlex");

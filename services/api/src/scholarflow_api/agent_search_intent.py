@@ -10,10 +10,13 @@ import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, TypeVar
 
 if TYPE_CHECKING:
     from scholarflow_api.literature import PaperCandidate
+
+
+SEARCH_SOURCES = ("arxiv", "openalex")
 
 
 @dataclass
@@ -26,6 +29,8 @@ class AgentSearchIntent:
     required_concepts: list[str] = field(default_factory=list)
     min_year: int | None = None
     max_year: int | None = None
+    sources: tuple[str, ...] = SEARCH_SOURCES
+    exact_query: bool = False
 
 
 # Order is significant: output the object before the problem and metrics.
@@ -51,6 +56,12 @@ _OBJECTS = {
     "state space model": ("状态空间模型", "SSM", "state space models"),
     "transformer": ("transformers",),
 }
+# Maintain the public projection at the topic level. A proposed query may
+# reuse these identifiers, never introduce arbitrary method or dataset names.
+METHODS = ("SwinIR", "EDSR", "RCAN", "MambaIR", "MambaIRv2", "HAT", "ESRGAN", "SRCNN", "LLaVA")
+DATASETS = ("Set5", "Set14", "DIV2K", "Urban100", "Manga109", "BSD100", "COCO", "POPE")
+SCALES = tuple(f"x{i}" for i in (2, 3, 4, 8))
+CONDITIONS = frozenset((*METHODS, *DATASETS, *SCALES))
 _TOPICS = {
     **_OBJECTS,
     "object hallucination": ("物体幻觉", "对象幻觉", "目标幻觉", "object hallucinations"),
@@ -63,8 +74,9 @@ _TOPICS = {
     "robustness": ("鲁棒性",),
     "medical": ("医学", "医疗", "clinical"),
     "OCR": ("文字识别", "光学字符识别"),
-    "POPE": (), "CHAIR": ("CHAIRs", "CHAIRi"), "COCO": ("MSCOCO",),
-    "Set5": (), "Set14": (), "DIV2K": (), "LLaVA": (),
+    **{term: () for term in (*METHODS, *DATASETS)},
+    **{scale: () for scale in SCALES},
+    "CHAIR": ("CHAIRs", "CHAIRi"), "COCO": ("MSCOCO",),
     "PSNR": ("峰值信噪比",), "SSIM": ("结构相似性",), "LPIPS": (),
     "recall": ("召回率",), "precision": ("精确率", "查准率"), "accuracy": ("准确率",),
     "evaluation": ("评估", "评价", "评测", "测评", "评估方法", "evaluating", "evaluate", "evaluations"),
@@ -110,7 +122,31 @@ _CONTROL = re.compile(
 )
 
 
+_SCALE = re.compile(
+    r"(?<![a-z0-9.])(?:(?:x|×|scale)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:x|×|倍))(?![a-z0-9])", re.I,
+)
+_ATTACHED_SCALE = re.compile(r"(?<![a-z0-9])(" + "|".join(DATASETS + METHODS) + r")(?=[x×]\s*\d)", re.I)
+
+
+def normalize_scales(text: str) -> str:
+    text = re.sub(r"(?i)(?<![a-z0-9])Set\s+(5|14)(?![0-9])", r"Set\1", text)
+    text = _ATTACHED_SCALE.sub(r"\1 ", text)
+    return _SCALE.sub(lambda m: "x" + (m[1] or m[2]), text)
+
+
+def unknown_measurement_identity(text: str) -> bool:
+    """Detect unresolved method/dataset-like names; never forward those tokens."""
+    residual = _GENERIC.sub("", _PATTERN.sub("", text))
+    for name in re.findall(r"[A-Za-z][A-Za-z0-9_-]+", residual):
+        if name.lower() not in {"db", "pdf"} and (
+            re.search(r"[A-Z0-9]", name[1:]) or name.lower().endswith(("net", "gan"))
+        ):
+            return True
+    return False
+
+
 def _concepts(text: str) -> set[str]:
+    text = normalize_scales(text)
     hits = {_ALIASES[re.sub(r"[\s-]+", " ", m[0].lower())] for m in _PATTERN.finditer(text)}
     if "object hallucination" in hits:
         hits.discard("hallucination")
@@ -135,6 +171,37 @@ def _public_part(text: str) -> tuple[str, bool]:
                   lambda m: m[0].replace("/", " "), text)
     private = _PRIVATE.search(text)
     return (text[:private.start()], True) if private else (text, False)
+
+
+_SOURCE_NAME = r"(?<![a-z0-9])(?:arxiv|openalex)(?![a-z0-9])"
+_SOURCE = re.compile(
+    r"(?:(?P<exclude>排除|过滤|避免|无|(?:禁止|勿|不要|不)(?:使用|用|含|从|包括|涉及|在)?|"
+    r"\b(?:excluding|exclude|without|avoid|not(?:\s+(?:from|use))?)\b)"
+    r"|仅限|仅使用|只使用|限定|只看|只用|仅从|只从|从|来源[为:：]?|\bsources?:|\bonly(?:\s+from)?\b)?"
+    rf"[ \t]{{0,8}}(?P<names>{_SOURCE_NAME}(?:\s*(?:和|与|或|、|and|or)\s*{_SOURCE_NAME})?)(?:\s+only\b)?",
+    re.I,
+)
+
+
+def _source_scope(text: str) -> tuple[str, tuple[str, ...]]:
+    selected, excluded = set(), set()
+
+    def consume(match: re.Match) -> str:
+        # The source can also be the last item in a mixed exclusion list.
+        prefix = re.split(r"[,;。！？!?\n]", text[:match.start()])[-1]
+        negative = match["exclude"] or _EXCLUDED.search(prefix)
+        group = excluded if negative else selected
+        group.update(re.findall(_SOURCE_NAME, match["names"].lower()))
+        # "exclude arXiv and LPIPS" excludes both a source and a concept.
+        if match["exclude"] and re.match(r"\s*(?:和|与|或|、|and|or)", text[match.end():], re.I):
+            return " 排除 "
+        return " "
+
+    text = _SOURCE.sub(consume, text)
+    if selected & excluded or re.search(r"(?:来源|sources?)\s*[:：]\s*\w", text, re.I):
+        return text, ()
+    sources = tuple(s for s in SEARCH_SOURCES if s in (selected or SEARCH_SOURCES) and s not in excluded)
+    return text, sources
 
 
 def _year_bounds(text: str) -> tuple[str, int | None, int | None]:
@@ -189,9 +256,19 @@ def _extract(text: str) -> tuple[set[str], set[str], set[str], bool]:
 
 def build_agent_search_intent(task: str, project: dict) -> AgentSearchIntent:
     text, sensitive = _public_part(task)
+    text, sources = _source_scope(text)
+    if not sources:
+        return AgentSearchIntent(blocked_reason="检索来源冲突，请明确可用的文献来源。", sources=())
+    text = normalize_scales(text)
+    if any(m[0].lower() not in SCALES for m in _SCALE.finditer(text)):
+        return AgentSearchIntent(blocked_reason="未识别的研究倍率，请明确提供可用条件。")
     text, low, high = _year_bounds(text)
     positive, required, excluded, specific = _extract(text)
     blocked = AgentSearchIntent(blocked_reason="无法安全识别检索主题，请明确提供公开的研究对象及指标。")
+    # Dropping an unknown identifier from a measurement question could
+    # silently ascribe a competing method's numbers to the requested method.
+    if positive & {"PSNR", "SSIM", "LPIPS"} and unknown_measurement_identity(text):
+        return blocked
     if low is not None and high is not None and low > high:
         return AgentSearchIntent(blocked_reason="年份范围无效，请明确给出起止年份。")
     if _matches(" ".join(_ordered(positive))) & excluded:
@@ -215,6 +292,7 @@ def build_agent_search_intent(task: str, project: dict) -> AgentSearchIntent:
         query=" ".join(concepts), concepts=concepts, required_concepts=_ordered(required),
         excluded_concepts=_ordered(excluded), fallback_reason=fallback,
         min_year=low, max_year=high,
+        sources=sources,
     )
     if not allows_query(result, result.query):
         return AgentSearchIntent(blocked_reason="主题或约束过多，请缩短公开研究主题并明确必要条件。")
@@ -241,6 +319,8 @@ def allows_query(intent: AgentSearchIntent, query: str) -> bool:
     """Keep expansions tied to this object and reject excluded/cross-domain aliases."""
     if not intent.query or intent.blocked_reason or len(query.split()) > 8:
         return False
+    if intent.exact_query and query != intent.query:
+        return False
     if _SEARCH_MODIFIERS.sub("", _PATTERN.sub("", query)).strip():
         return False
     hits = _matches(query)
@@ -248,7 +328,7 @@ def allows_query(intent: AgentSearchIntent, query: str) -> bool:
     anchors = requested & _OBJECTS.keys()
     if not (anchors or requested - _MODIFIERS).intersection(hits) or hits.intersection(intent.excluded_concepts):
         return False
-    if not set(intent.required_concepts).issubset(hits):
+    if not (set(intent.required_concepts) | (requested & CONDITIONS)).issubset(hits):
         return False
     allowed = _matches(intent.query) | _MODIFIERS
     if requested & {"vision language model", "multimodal", "visual question answering", "object hallucination"}:
@@ -262,18 +342,23 @@ def _paper_text(paper: PaperCandidate | dict) -> str:
     return " ".join(str(data.get(key) or "") for key in ("title", "abstract", "type"))
 
 
-def filter_agent_candidates(intent: AgentSearchIntent, papers: list[PaperCandidate]) -> list[PaperCandidate]:
+_Paper = TypeVar("_Paper", bound="PaperCandidate | dict")
+
+
+def filter_agent_candidates(intent: AgentSearchIntent, papers: list[_Paper]) -> list[_Paper]:
     if not intent.query or intent.blocked_reason:
         return []
     required = set(intent.required_concepts)
     # Competing fields can share a problem name or metric (e.g. hallucination).
     required.update(set(intent.concepts) & _OBJECTS.keys())
+    required.update(set(intent.concepts) & CONDITIONS)
     result = []
     for paper in papers:
         if intent.min_year is not None or intent.max_year is not None:
-            if not re.fullmatch(r"\d{4}", str(paper.year)):
+            year = paper.get("year") if isinstance(paper, dict) else paper.year
+            if not re.fullmatch(r"\d{4}", str(year)):
                 continue
-            if not (intent.min_year or 0) <= int(paper.year) <= (intent.max_year or 9999):
+            if not (intent.min_year or 0) <= int(year) <= (intent.max_year or 9999):
                 continue
         hits = _matches(_paper_text(paper))
         if not hits.intersection(intent.excluded_concepts) and required.issubset(hits):

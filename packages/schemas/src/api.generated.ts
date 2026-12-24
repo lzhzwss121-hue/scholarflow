@@ -18,6 +18,10 @@ export interface components {
         "confirmed"?: boolean;
       };
     "AgentExecuteResponse": {
+        "action_mode"?: "model" | "local" | "fallback" | "unknown";
+        "search_history"?: Array<components["schemas"]["AgentSearchAttempt"]>;
+        "plan_revisions"?: Array<components["schemas"]["AgentRevisionSummary"]>;
+        "stop_reason"?: string;
         "project_id"?: string;
         "plan_artifact_id"?: string | null;
         "result_artifact_id"?: string | null;
@@ -75,7 +79,19 @@ export interface components {
         "status": "done" | "running" | "queued" | "partial" | "blocked" | "failed" | "cancelled";
         "metrics"?: components["schemas"]["AgentStepMetrics"];
       };
+    "AgentRevisionSummary": {
+        "revision_id": string;
+        "trigger": string;
+        "accepted": boolean;
+        "applied": boolean;
+        "executed": boolean;
+        "reasons": Array<string>;
+      };
     "AgentRunStatusResponse": {
+        "action_mode"?: "model" | "local" | "fallback" | "unknown";
+        "search_history"?: Array<components["schemas"]["AgentSearchAttempt"]>;
+        "plan_revisions"?: Array<components["schemas"]["AgentRevisionSummary"]>;
+        "stop_reason"?: string;
         "project_id"?: string;
         "plan_artifact_id"?: string | null;
         "result_artifact_id"?: string | null;
@@ -105,6 +121,23 @@ export interface components {
         "completed_at"?: string | null;
         "last_heartbeat"?: string;
         "updated_at": string;
+      };
+    "AgentSearchAttempt": {
+        "step_id": string;
+        "kind": "initial" | "supplement" | "retry";
+        "query": string;
+        "sources": Array<string>;
+        "max_results": number;
+        "reason": string;
+        "status": string;
+        "covered": Array<string>;
+        "missing": Array<string>;
+        "conflicts": Array<string>;
+        "gained": Array<string>;
+        "work_count": number;
+        "evidence_level": string;
+        "revision_id": string;
+        "stop_reason": string;
       };
     "AgentSearchTrace": {
         "query": string;

@@ -529,7 +529,7 @@ def output_summary(outputs: dict) -> dict[str, dict]:
         "evidence_quality", "experiment_status", "anchor_paper_title", "experiment_claim",
         "independent_work_count", "conflicted_gap_group_count", "missing_execution_fields",
         "artifact_id", "artifact_ids", "artifact_count", "tool_result_status",
-        "errors_count", "timeline_updated", "search_trace",
+        "errors_count", "timeline_updated", "search_trace", "search_facts",
     }
     summary = {}
     for tool, data in outputs.items():

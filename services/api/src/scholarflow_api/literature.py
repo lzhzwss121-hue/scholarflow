@@ -241,8 +241,13 @@ def search_literature(
     selected_sources = sources or ["arxiv", "openalex"]
     expanded_queries = expand_queries(query)
     if agent_intent is not None:
+        # Apply task-level source restrictions to both the literature tool and
+        # the direction review, including every expanded/relaxed request.
+        selected_sources = [s for s in selected_sources if s in agent_intent.sources]
         expanded_queries = [q for q in expanded_queries if allows_query(agent_intent, q)]
     per_query_limit = max(3, min(10, max_results))
+    if agent_intent is not None:
+        per_query_limit = min(per_query_limit, max_results)
     candidates: list[PaperCandidate] = []
     errors: list[str] = []
     source_failures: dict[str, int] = {}

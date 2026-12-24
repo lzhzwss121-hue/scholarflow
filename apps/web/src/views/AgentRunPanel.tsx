@@ -7,6 +7,7 @@ import type {
 } from "@scholarflow/schemas";
 import { toPlanStatus } from "../lib/artifactHydration";
 import { AgentSearchDetails, searchUnavailable } from "../components/SearchDiagnostics";
+import { AgentSearchHistory } from "../components/AgentSearchHistory";
 import { executionLabel, independentCount } from "../lib/decisionState";
 import type { ApiStatus } from "../types/workflow";
 import {
@@ -133,10 +134,12 @@ export function AgentRunPanel({
             </strong>
             <span>
               {(agentRunStatus?.execution_mode ?? agentPlan.execution_mode) === "bounded_observe_reason_act"
-                ? "执行模式：受限 Observe → Reason → Act。模型只能选择当前 allowlist 工具；确定性代码控制证据、拒答、科研状态和 Experiment readiness。"
-                : "执行模式：确定性工具图 fallback。模型不能修改工具、证据等级、拒答、科研状态或 Experiment readiness。"}
+                ? "执行模式：受限模型选择。只能在已授权范围和预算内按缺项补检。"
+                : "执行模式：确定性工具图。按已确认的计划执行。"}
+              证据等级、拒答和实验就绪状态由程序判定。
             </span>
-            <span>
+            <span aria-label="计划生成时的外部传输">
+              计划生成：
               {!agentPlan.model_call
                 ? "历史记录缺少模型调用信息，外部传输状态未知。"
                 : agentPlan.model_call.external_data_sent
@@ -153,6 +156,7 @@ export function AgentRunPanel({
                   : `最终状态：${agentRunStatus.status}`}
               </span>
               <AgentOutcome status={agentRunStatus} />
+              <AgentSearchHistory status={agentRunStatus} />
               <div className="agent-run-time-grid" aria-label="agent run timestamps">
                 <span>排队：{formatArtifactDate(agentRunStatus.queued_at ?? "")}</span>
                 <span>启动：{formatArtifactDate(agentRunStatus.started_at ?? "")}</span>

@@ -2765,6 +2765,15 @@ button {
   word-break: break-word;
 }
 
+.agent-search-history {
+  display: grid;
+  gap: 6px;
+  margin-block: 4px;
+  padding-top: 8px;
+  border-top: 1px solid #d8e3ec;
+  overflow-wrap: anywhere;
+}
+
 .search-diagnostics {
   display: grid;
   gap: 3px;

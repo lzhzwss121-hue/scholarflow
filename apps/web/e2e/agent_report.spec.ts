@@ -88,6 +88,7 @@ test("partial run keeps its own report, not-run steps, terminal scroll and statu
     await expect(panel.locator(".run-status.partial")).toBeVisible();
     await expect(panel.getByTestId("agent-report")).toHaveText("最终报告：report.md");
     await expect(panel.getByTestId("agent-evidence")).toContainText("no_reliable_hit");
+    await expect(panel.getByLabel("检索与决策记录")).toContainText("未记录决策来源");
     await expect(panel.getByTestId("agent-experiment")).toContainText("未执行");
     const intermediateFiles = panel.getByTestId("agent-intermediate");
     await intermediateFiles.locator("summary").click();
@@ -240,6 +241,110 @@ test("agent search diagnostics distinguish failed, blocked, empty and unrecorded
     await page.evaluate(() => window.sessionStorage.clear());
     await page.goto("about:blank");
   }
+});
+
+const firstAttempt = {
+  step_id: "literature_search", kind: "initial", query: "SwinIR Set5 x4 PSNR SSIM",
+  sources: ["arxiv"], max_results: 6, reason: "当前任务", status: "partial",
+  covered: ["PSNR"], missing: ["SSIM"], conflicts: [], gained: ["PSNR"], work_count: 1,
+  evidence_level: "abstract", revision_id: "", stop_reason: "",
+};
+const supplement = {
+  ...firstAttempt, step_id: "search-2", kind: "supplement", query: "SwinIR Set5 x4 SSIM",
+  reason: "初检缺少 SSIM", revision_id: "rev2", covered: ["PSNR", "SSIM"], missing: [],
+  gained: ["SSIM"], stop_reason: "已覆盖请求指标",
+};
+const revision = {
+  revision_id: "rev2", trigger: "evidence_gap", accepted: true, applied: true, executed: true, reasons: [],
+};
+const modelRun = {
+  ...terminal, execution_mode: "bounded_observe_reason_act", action_mode: "model",
+  search_history: [firstAttempt, supplement], plan_revisions: [revision],
+  stop_reason: "已完成授权步骤",
+};
+
+test("search rounds show the actual change, gain, revision and stop on execute and reload", async ({ page }) => {
+  await page.route(`**/agent/runs/${runId}`, route => route.fulfill({ json: modelRun }));
+  const { panel, executions } = await prepare(page, modelRun);
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    const history = panel.getByLabel("检索与决策记录");
+    await expect(history).toContainText("模型决策");
+    await expect(history.getByLabel("第 1 次检索")).toContainText("首检");
+    await expect(history.getByLabel("第 1 次检索")).toContainText("SwinIR Set5 x4 PSNR SSIM");
+    const second = history.getByLabel("第 2 次检索");
+    await expect(second).toContainText("补检");
+    await expect(second).toContainText("SwinIR Set5 x4 SSIM");
+    await expect(second).toContainText("初检缺少 SSIM");
+    await expect(second).toContainText("新增覆盖：SSIM");
+    await expect(second).toContainText("仍缺：无");
+    await expect(second).toContainText("arXiv · 上限 6 篇");
+    await expect(second).toContainText("证据层级：摘要");
+    await expect(history).toContainText("覆盖不等于事实已核验");
+    await expect(history).toContainText("修订 1：已采纳，已应用，首步已执行");
+    await expect(history).toContainText("已覆盖请求指标");
+    await expect(history).toContainText("停止原因：已完成授权步骤");
+    await expect(panel.getByTestId("agent-experiment")).toHaveText("实验就绪：未执行");
+  }
+  expect(executions()).toBe(1);
+});
+
+test("no gain, unresolved conflicts, rejected and unexecuted revisions are not success", async ({ page }) => {
+  const { panel } = await prepare(page, {
+    ...modelRun, action_mode: "fallback", execution_mode: "deterministic_tool_graph",
+    search_history: [firstAttempt, {
+      ...supplement, kind: "retry", gained: [], missing: ["SSIM"], conflicts: ["PSNR"], covered: [],
+      reason: "来源超时", stop_reason: "没有新证据",
+    }],
+    plan_revisions: [
+      { ...revision, revision_id: "rev1", accepted: false, applied: false, executed: false, reasons: ["revision_has_no_effect"] },
+      { ...revision, executed: false },
+    ],
+    stop_reason: "max_steps budget reached",
+  });
+  const history = panel.getByLabel("检索与决策记录");
+  await expect(history).toContainText("回退至本地固定流程");
+  const retry = history.getByLabel("第 2 次检索");
+  await expect(retry).toContainText("重试");
+  await expect(retry).toContainText("新增覆盖：无");
+  await expect(retry).toContainText("仍缺：SSIM");
+  await expect(retry).toContainText("冲突：PSNR");
+  await expect(retry).toContainText("没有新证据");
+  await expect(history).toContainText("修订 1：未采纳");
+  await expect(history).toContainText("修订未改变计划");
+  await expect(history).toContainText("修订 2：已采纳，已应用，首步未执行");
+  await expect(history).not.toContainText("首步已执行");
+  await expect(history).toContainText("步骤预算已耗尽");
+});
+
+test("empty supplement preserves the original unresolved facts and zero gain", async ({ page }) => {
+  const { panel } = await prepare(page, {
+    ...modelRun,
+    search_history: [firstAttempt, {
+      ...supplement, status: "blocked", work_count: 0, covered: ["PSNR"], missing: ["SSIM"],
+      gained: [], stop_reason: "无新增证据",
+    }],
+  });
+  const follow = panel.getByLabel("第 2 次检索");
+  await expect(follow).toContainText("新增覆盖：无");
+  await expect(follow).toContainText("已覆盖：PSNR");
+  await expect(follow).toContainText("仍缺：SSIM");
+  await expect(follow).toContainText("无新增证据");
+});
+
+test("missing or unsafe search audit is never inferred from tool calls or reported as verified", async ({ page }) => {
+  const { panel } = await prepare(page, {
+    ...terminal, execution_mode: "deterministic_tool_graph", action_mode: "local",
+    search_history: [{ ...firstAttempt, status: "retryable_error", query: "/private/query",
+      reason: "token=secret_demo", missing: ["api_key=secret_demo"], sources: ["private_host"],
+      gained: ["SSIM"], conflicts: [], stop_reason: "token=secret_demo" }],
+    stop_reason: "token=secret_demo",
+    plan_revisions: [{ ...revision, accepted: false, reasons: ["token=secret_demo"] }],
+  });
+  const history = panel.getByLabel("检索与决策记录");
+  await expect(history).toContainText("本地固定流程");
+  await expect(history).toContainText("可重试错误");
+  await expect(history).not.toContainText(/新增覆盖|首步已执行|secret_demo|private_host|private\/query|模型决策/);
 });
 
 test("refresh of a running task follows only its own plan; a replaced plan is never restored", async ({ page }) => {

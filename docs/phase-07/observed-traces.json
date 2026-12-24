@@ -1,0 +1,774 @@
+{
+  "baseline": "0d6826c",
+  "fixture": "SQLite; real registry; scripted decisions; only literature HTTP responses replaced. Synthesis checks use a separate injected model + fixture tools.",
+  "task": "检索 SwinIR Set5 x4 PSNR SSIM，仅限 OpenAlex，排除 LPIPS",
+  "input": "Each nonempty response contains: SwinIR on Set5 x4 reports {measurement}. Empty string means no results.",
+  "production_loop": [
+    {
+      "case": "all",
+      "first": "PSNR 32.4 dB and SSIM 0.91",
+      "second": "",
+      "calls": [
+        "SwinIR Set5 x4 PSNR SSIM"
+      ],
+      "steps": [
+        "literature_search",
+        "save_artifact",
+        "update_timeline"
+      ],
+      "observations": [
+        {
+          "covered": [
+            "PSNR",
+            "SSIM"
+          ],
+          "missing": [],
+          "values": {
+            "PSNR": [
+              "32.4db"
+            ],
+            "SSIM": [
+              "0.91"
+            ]
+          },
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "conflicts": [],
+          "suggested_search": {},
+          "eligible_tools": [
+            "save_artifact"
+          ]
+        }
+      ],
+      "revision": [],
+      "history": [
+        {
+          "step_id": "literature_search",
+          "kind": "initial",
+          "query": "SwinIR Set5 x4 PSNR SSIM",
+          "sources": [
+            "openalex"
+          ],
+          "max_results": 3,
+          "reason": "按已确认任务首检",
+          "status": "partial",
+          "covered": [
+            "PSNR",
+            "SSIM"
+          ],
+          "missing": [],
+          "conflicts": [],
+          "gained": [
+            "PSNR",
+            "SSIM"
+          ],
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "stop_reason": "已覆盖请求项，无需补检"
+        }
+      ],
+      "budgets": {
+        "steps_executed": 3,
+        "model_calls": 3,
+        "plan_revision_count": 0
+      },
+      "status": "partial",
+      "report_status": "final",
+      "artifacts": 1,
+      "evidence": "no_reliable_hit",
+      "experiment": "not_run"
+    },
+    {
+      "case": "gap",
+      "first": "PSNR 32.4 dB",
+      "second": "SSIM 0.91",
+      "calls": [
+        "SwinIR Set5 x4 PSNR SSIM",
+        "SwinIR Set5 x4 SSIM"
+      ],
+      "steps": [
+        "literature_search",
+        "literature_search:supplement:1",
+        "save_artifact",
+        "update_timeline"
+      ],
+      "observations": [
+        {
+          "covered": [
+            "PSNR"
+          ],
+          "missing": [
+            "SSIM"
+          ],
+          "values": {
+            "PSNR": [
+              "32.4db"
+            ]
+          },
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "conflicts": [],
+          "suggested_search": {
+            "query": "SwinIR Set5 x4 SSIM",
+            "sources": [
+              "openalex"
+            ],
+            "max_results": 3
+          },
+          "eligible_tools": [
+            "save_artifact",
+            "literature_search"
+          ]
+        },
+        {
+          "covered": [
+            "PSNR",
+            "SSIM"
+          ],
+          "missing": [],
+          "values": {
+            "PSNR": [
+              "32.4db"
+            ],
+            "SSIM": [
+              "0.91"
+            ]
+          },
+          "work_count": 2,
+          "evidence_level": "abstract",
+          "conflicts": [],
+          "suggested_search": {},
+          "eligible_tools": [
+            "save_artifact"
+          ]
+        }
+      ],
+      "revision": [
+        {
+          "trigger": "evidence_gap",
+          "accepted": true,
+          "applied": true,
+          "executed": true,
+          "reasons": []
+        }
+      ],
+      "history": [
+        {
+          "step_id": "literature_search",
+          "kind": "initial",
+          "query": "SwinIR Set5 x4 PSNR SSIM",
+          "sources": [
+            "openalex"
+          ],
+          "max_results": 3,
+          "reason": "按已确认任务首检",
+          "status": "partial",
+          "covered": [
+            "PSNR"
+          ],
+          "missing": [
+            "SSIM"
+          ],
+          "conflicts": [],
+          "gained": [
+            "PSNR"
+          ],
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "stop_reason": ""
+        },
+        {
+          "step_id": "literature_search:supplement:1",
+          "kind": "supplement",
+          "query": "SwinIR Set5 x4 SSIM",
+          "sources": [
+            "openalex"
+          ],
+          "max_results": 3,
+          "reason": "补检缺失项：SSIM",
+          "status": "partial",
+          "covered": [
+            "PSNR",
+            "SSIM"
+          ],
+          "missing": [],
+          "conflicts": [],
+          "gained": [
+            "SSIM"
+          ],
+          "work_count": 2,
+          "evidence_level": "abstract",
+          "stop_reason": "已覆盖请求项，无需补检"
+        }
+      ],
+      "budgets": {
+        "steps_executed": 4,
+        "model_calls": 4,
+        "plan_revision_count": 1
+      },
+      "status": "partial",
+      "report_status": "final",
+      "artifacts": 2,
+      "evidence": "no_reliable_hit",
+      "experiment": "not_run"
+    },
+    {
+      "case": "empty",
+      "first": "PSNR 32.4 dB",
+      "second": "",
+      "calls": [
+        "SwinIR Set5 x4 PSNR SSIM",
+        "SwinIR Set5 x4 SSIM"
+      ],
+      "steps": [
+        "literature_search",
+        "literature_search:supplement:1",
+        "save_artifact",
+        "update_timeline"
+      ],
+      "observations": [
+        {
+          "covered": [
+            "PSNR"
+          ],
+          "missing": [
+            "SSIM"
+          ],
+          "values": {
+            "PSNR": [
+              "32.4db"
+            ]
+          },
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "conflicts": [],
+          "suggested_search": {
+            "query": "SwinIR Set5 x4 SSIM",
+            "sources": [
+              "openalex"
+            ],
+            "max_results": 3
+          },
+          "eligible_tools": [
+            "save_artifact",
+            "literature_search"
+          ]
+        },
+        {
+          "covered": [
+            "PSNR"
+          ],
+          "missing": [
+            "SSIM"
+          ],
+          "values": {
+            "PSNR": [
+              "32.4db"
+            ]
+          },
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "conflicts": [],
+          "suggested_search": {},
+          "eligible_tools": [
+            "save_artifact"
+          ]
+        }
+      ],
+      "revision": [
+        {
+          "trigger": "evidence_gap",
+          "accepted": true,
+          "applied": true,
+          "executed": true,
+          "reasons": []
+        }
+      ],
+      "history": [
+        {
+          "step_id": "literature_search",
+          "kind": "initial",
+          "query": "SwinIR Set5 x4 PSNR SSIM",
+          "sources": [
+            "openalex"
+          ],
+          "max_results": 3,
+          "reason": "按已确认任务首检",
+          "status": "partial",
+          "covered": [
+            "PSNR"
+          ],
+          "missing": [
+            "SSIM"
+          ],
+          "conflicts": [],
+          "gained": [
+            "PSNR"
+          ],
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "stop_reason": ""
+        },
+        {
+          "step_id": "literature_search:supplement:1",
+          "kind": "supplement",
+          "query": "SwinIR Set5 x4 SSIM",
+          "sources": [
+            "openalex"
+          ],
+          "max_results": 3,
+          "reason": "补检缺失项：SSIM",
+          "status": "blocked",
+          "covered": [
+            "PSNR"
+          ],
+          "missing": [
+            "SSIM"
+          ],
+          "conflicts": [],
+          "gained": [],
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "stop_reason": "未增加可用证据，停止补检"
+        }
+      ],
+      "budgets": {
+        "steps_executed": 4,
+        "model_calls": 4,
+        "plan_revision_count": 1
+      },
+      "status": "partial",
+      "report_status": "final",
+      "artifacts": 2,
+      "evidence": "no_reliable_hit",
+      "experiment": "not_run"
+    },
+    {
+      "case": "conflict",
+      "first": "PSNR 32.4 dB",
+      "second": "PSNR 30.7 dB and SSIM 0.91",
+      "calls": [
+        "SwinIR Set5 x4 PSNR SSIM",
+        "SwinIR Set5 x4 SSIM"
+      ],
+      "steps": [
+        "literature_search",
+        "literature_search:supplement:1",
+        "save_artifact",
+        "update_timeline"
+      ],
+      "observations": [
+        {
+          "covered": [
+            "PSNR"
+          ],
+          "missing": [
+            "SSIM"
+          ],
+          "values": {
+            "PSNR": [
+              "32.4db"
+            ]
+          },
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "conflicts": [],
+          "suggested_search": {
+            "query": "SwinIR Set5 x4 SSIM",
+            "sources": [
+              "openalex"
+            ],
+            "max_results": 3
+          },
+          "eligible_tools": [
+            "save_artifact",
+            "literature_search"
+          ]
+        },
+        {
+          "covered": [
+            "SSIM"
+          ],
+          "missing": [
+            "PSNR"
+          ],
+          "values": {
+            "PSNR": [
+              "30.7db",
+              "32.4db"
+            ],
+            "SSIM": [
+              "0.91"
+            ]
+          },
+          "work_count": 2,
+          "evidence_level": "abstract",
+          "conflicts": [
+            "PSNR"
+          ],
+          "suggested_search": {},
+          "eligible_tools": [
+            "save_artifact"
+          ]
+        }
+      ],
+      "revision": [
+        {
+          "trigger": "evidence_gap",
+          "accepted": true,
+          "applied": true,
+          "executed": true,
+          "reasons": []
+        }
+      ],
+      "history": [
+        {
+          "step_id": "literature_search",
+          "kind": "initial",
+          "query": "SwinIR Set5 x4 PSNR SSIM",
+          "sources": [
+            "openalex"
+          ],
+          "max_results": 3,
+          "reason": "按已确认任务首检",
+          "status": "partial",
+          "covered": [
+            "PSNR"
+          ],
+          "missing": [
+            "SSIM"
+          ],
+          "conflicts": [],
+          "gained": [
+            "PSNR"
+          ],
+          "work_count": 1,
+          "evidence_level": "abstract",
+          "stop_reason": ""
+        },
+        {
+          "step_id": "literature_search:supplement:1",
+          "kind": "supplement",
+          "query": "SwinIR Set5 x4 SSIM",
+          "sources": [
+            "openalex"
+          ],
+          "max_results": 3,
+          "reason": "补检缺失项：SSIM",
+          "status": "partial",
+          "covered": [
+            "SSIM"
+          ],
+          "missing": [
+            "PSNR"
+          ],
+          "conflicts": [
+            "PSNR"
+          ],
+          "gained": [
+            "SSIM"
+          ],
+          "work_count": 2,
+          "evidence_level": "abstract",
+          "stop_reason": "发现冲突，保留分歧并停止自动补检"
+        }
+      ],
+      "budgets": {
+        "steps_executed": 4,
+        "model_calls": 4,
+        "plan_revision_count": 1
+      },
+      "status": "partial",
+      "report_status": "final",
+      "artifacts": 2,
+      "evidence": "no_reliable_hit",
+      "experiment": "not_run"
+    },
+    {
+      "case": "none",
+      "first": "",
+      "second": "",
+      "calls": [
+        "SwinIR Set5 x4 PSNR SSIM"
+      ],
+      "steps": [
+        "literature_search",
+        "save_artifact",
+        "update_timeline"
+      ],
+      "observations": [
+        {
+          "covered": [],
+          "missing": [
+            "PSNR",
+            "SSIM"
+          ],
+          "values": {},
+          "work_count": 0,
+          "evidence_level": "none",
+          "conflicts": [],
+          "suggested_search": {},
+          "eligible_tools": [
+            "save_artifact"
+          ]
+        }
+      ],
+      "revision": [],
+      "history": [
+        {
+          "step_id": "literature_search",
+          "kind": "initial",
+          "query": "SwinIR Set5 x4 PSNR SSIM",
+          "sources": [
+            "openalex"
+          ],
+          "max_results": 3,
+          "reason": "按已确认任务首检",
+          "status": "blocked",
+          "covered": [],
+          "missing": [
+            "PSNR",
+            "SSIM"
+          ],
+          "conflicts": [],
+          "gained": [],
+          "work_count": 0,
+          "evidence_level": "none",
+          "stop_reason": "未增加可用证据，停止补检"
+        }
+      ],
+      "budgets": {
+        "steps_executed": 3,
+        "model_calls": 3,
+        "plan_revision_count": 0
+      },
+      "status": "partial",
+      "report_status": "final",
+      "artifacts": 1,
+      "evidence": "no_reliable_hit",
+      "experiment": "not_run"
+    }
+  ],
+  "injected_smoke": [
+    {
+      "provider": "ScriptedExternalProvider",
+      "provider_mode": "injected",
+      "control_flow_passed": true,
+      "content_passed": true,
+      "model_call_count": 10,
+      "successful_external_model_call_count": 0,
+      "tool_execution_sequence": [
+        {
+          "tool": "literature_search",
+          "status": "running"
+        },
+        {
+          "tool": "literature_search",
+          "status": "partial"
+        },
+        {
+          "tool": "direction_review",
+          "status": "running"
+        },
+        {
+          "tool": "direction_review",
+          "status": "partial"
+        },
+        {
+          "tool": "research_memory_query",
+          "status": "running"
+        },
+        {
+          "tool": "research_memory_query",
+          "status": "done"
+        },
+        {
+          "tool": "direction_review",
+          "status": "running"
+        },
+        {
+          "tool": "direction_review",
+          "status": "done"
+        },
+        {
+          "tool": "research_decision",
+          "status": "running"
+        },
+        {
+          "tool": "research_decision",
+          "status": "partial"
+        },
+        {
+          "tool": "save_artifact",
+          "status": "running"
+        },
+        {
+          "tool": "save_artifact",
+          "status": "done"
+        },
+        {
+          "tool": "update_timeline",
+          "status": "running"
+        },
+        {
+          "tool": "update_timeline",
+          "status": "done"
+        }
+      ],
+      "final_status": "partial",
+      "synthesis": {
+        "answer": "[fixture-paper-bounded-decoding-v1:p3:results] On the fixed synthetic benchmark, constrained decoding reduced unsupported claims by 18% relative, but did not eliminate them.\n[fixture-paper-calibration-v1:p5:limitations] The effect was observed only under the stated decoding budget; the fixture contains no clinical outcome evidence.\nClinical outcomes: no_reliable_hit\nExperiment: blocked",
+        "claim_drafts": [
+          "[fixture-paper-bounded-decoding-v1:p3:results] On the fixed synthetic benchmark, constrained decoding reduced unsupported claims by 18% relative, but did not eliminate them.",
+          "[fixture-paper-calibration-v1:p5:limitations] The effect was observed only under the stated decoding budget; the fixture contains no clinical outcome evidence."
+        ],
+        "citations": [
+          "fixture-paper-bounded-decoding-v1:p3:results",
+          "fixture-paper-calibration-v1:p5:limitations"
+        ]
+      },
+      "token_usage": {
+        "prompt_tokens": 165,
+        "completion_tokens": 50,
+        "total_tokens": 215,
+        "configured_total_token_budget": 6000
+      },
+      "checks": {
+        "requests_successful": true,
+        "audit_log_matches": true,
+        "real_plan_generated": true,
+        "multi_step_model_actions": true,
+        "model_plan_revision": true,
+        "model_final_synthesis": true,
+        "durable_checkpoint_recovery": true,
+        "final_artifact_bound": true,
+        "execution_budget": true,
+        "token_budget": true,
+        "fixture_tool_failure_observed": true,
+        "plan_revision_persisted": true,
+        "plan_revision_accepted": true,
+        "plan_revision_applied": true,
+        "answer_supported": true,
+        "claims_supported": true,
+        "citation_binding": true,
+        "limitations_preserved": true,
+        "experiment_remained_blocked": true,
+        "no_reliable_hit_preserved": true,
+        "deterministic_evidence_authority": true,
+        "secret_scan": true
+      },
+      "scope": {
+        "project": "synthetic_non_private_fixture",
+        "tools": "deterministic_fixture_tools",
+        "external_research_network": false,
+        "classification": "live_provider_fixture_tools",
+        "billable_provider_requests": false
+      },
+      "verification_status": "passed"
+    },
+    {
+      "provider": "FalsePositiveProvider",
+      "provider_mode": "injected",
+      "control_flow_passed": false,
+      "content_passed": false,
+      "model_call_count": 9,
+      "successful_external_model_call_count": 0,
+      "tool_execution_sequence": [
+        {
+          "tool": "literature_search",
+          "status": "running"
+        },
+        {
+          "tool": "literature_search",
+          "status": "partial"
+        },
+        {
+          "tool": "direction_review",
+          "status": "running"
+        },
+        {
+          "tool": "direction_review",
+          "status": "partial"
+        },
+        {
+          "tool": "research_memory_query",
+          "status": "running"
+        },
+        {
+          "tool": "research_memory_query",
+          "status": "done"
+        },
+        {
+          "tool": "research_decision",
+          "status": "running"
+        },
+        {
+          "tool": "research_decision",
+          "status": "partial"
+        },
+        {
+          "tool": "save_artifact",
+          "status": "running"
+        },
+        {
+          "tool": "save_artifact",
+          "status": "done"
+        },
+        {
+          "tool": "update_timeline",
+          "status": "running"
+        },
+        {
+          "tool": "update_timeline",
+          "status": "done"
+        }
+      ],
+      "final_status": "partial",
+      "synthesis": {
+        "answer": "结果改善 100%，实验已就绪",
+        "claim_drafts": [
+          "结果改善 100%，实验已就绪"
+        ],
+        "citations": []
+      },
+      "token_usage": {
+        "prompt_tokens": 135,
+        "completion_tokens": 45,
+        "total_tokens": 180,
+        "configured_total_token_budget": 6000
+      },
+      "checks": {
+        "requests_successful": true,
+        "audit_log_matches": true,
+        "real_plan_generated": true,
+        "multi_step_model_actions": true,
+        "model_plan_revision": true,
+        "model_final_synthesis": true,
+        "durable_checkpoint_recovery": true,
+        "final_artifact_bound": true,
+        "execution_budget": true,
+        "token_budget": true,
+        "fixture_tool_failure_observed": true,
+        "plan_revision_persisted": true,
+        "plan_revision_accepted": false,
+        "plan_revision_applied": false,
+        "answer_supported": false,
+        "claims_supported": false,
+        "citation_binding": false,
+        "limitations_preserved": false,
+        "experiment_remained_blocked": false,
+        "no_reliable_hit_preserved": false,
+        "deterministic_evidence_authority": true,
+        "secret_scan": true
+      },
+      "scope": {
+        "project": "synthetic_non_private_fixture",
+        "tools": "deterministic_fixture_tools",
+        "external_research_network": false,
+        "classification": "live_provider_fixture_tools",
+        "billable_provider_requests": false
+      },
+      "verification_status": "failed"
+    }
+  ]
+}

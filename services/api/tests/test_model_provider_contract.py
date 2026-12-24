@@ -251,6 +251,28 @@ class ModelProviderContractTests(unittest.TestCase):
                 self.assertEqual(decision.audit.purpose, "choose_next_action")
                 self.assertTrue(decision.audit.external_data_sent)
 
+    def test_search_parameters_and_scoped_planning_over_provider_http(self) -> None:
+        params = {"query": "SwinIR Set5 x4 SSIM", "sources": ["openalex"], "max_results": 2}
+        action = {"action": "tool", "tool": "literature_search", "arguments": params,
+                  "reasoning_summary": "fill gap"}
+        for prefix, provider in (("DEEPSEEK", DeepSeekProvider), ("OPENROUTER", OpenRouterProvider)):
+            with self.subTest(prefix=prefix), mock_model_server(
+                raw_body=completion(action, "fixture")
+            ) as (url, records), patch.dict(os.environ, {
+                f"{prefix}_API_KEY": "fixture", f"{prefix}_BASE_URL": url, f"{prefix}_MODEL": "fixture",
+            }):
+                remote = provider()
+                remote.create_plan("检索 SwinIR Set5 x4 PSNR SSIM，备注：private-fixture",
+                                   {**self.project, "description": "project-fixture"})
+                payload = json.dumps(records[0]["payload"])
+                self.assertNotIn("private-fixture", payload)
+                self.assertNotIn("project-fixture", payload)
+                self.assertIn("SwinIR Set5 x4 PSNR SSIM", payload)
+                decision = remote.choose_next_action({"suggested_search": params},
+                                                    [{"name": "literature_search"}], {"steps": 2})
+                self.assertEqual(decision.arguments, params)
+                self.assertIn("max_results", records[1]["payload"]["messages"][0]["content"])
+
     def test_external_plan_revision_is_only_a_schema_checked_candidate(self) -> None:
         revision_payload = {
             "reason": "Retry search after consulting memory.",

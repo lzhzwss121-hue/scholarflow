@@ -127,6 +127,12 @@ class PlanRevisionValidationTest(unittest.TestCase):
         )
         self.assertIn("revision_exceeds_step_budget", revision.validation_result["reasons"])
 
+    def test_retry_label_alone_cannot_turn_a_no_op_into_a_revision(self) -> None:
+        revision = self._build(sample_plan(), PlanRevisionCandidate(
+            reason="no change", revised_remaining_step_ids=["s1", "s2", "s3"], retry_step_ids=["s1"],
+        ))
+        self.assertIn("revision_has_no_effect", revision.validation_result["reasons"])
+
     def test_revision_cycle_is_rejected(self) -> None:
         plan = sample_plan()
         first = self._build(

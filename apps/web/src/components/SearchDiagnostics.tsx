@@ -29,7 +29,7 @@ const searchLabels = {
   ok: "检索完成", partial: "检索部分完成", empty: "未命中", failed: "检索失败", blocked: "未发起检索",
 };
 
-function sourceNames(value: unknown) {
+export function sourceNames(value: unknown) {
   return searchTerms(value).flatMap(id => id === "arxiv" ? ["arXiv"] : id === "openalex" ? ["OpenAlex"] : []).join("、");
 }
 

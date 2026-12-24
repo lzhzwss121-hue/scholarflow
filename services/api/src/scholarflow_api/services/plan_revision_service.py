@@ -97,9 +97,16 @@ def build_plan_revision(
         reasons.append("revision_exceeds_step_budget")
 
     revised_fingerprint = _fingerprint(revised_ids, skipped_ids, retry_ids)
-    current_fingerprint = _fingerprint(previous_ids, [], [])
-    if revised_fingerprint == current_fingerprint:
+    # Marking an ordinary queued step as retryable is not a plan change.
+    # Only a fresh runtime-issued slot can make an unchanged order effective.
+    issued = {
+        s["id"] for s in plan.get("steps", [])
+        if s.get("attempt_of") and not s.get("revision_id") and s.get("status") == "queued"
+    }
+    if revised_ids == previous_ids and not skipped_ids and not issued.intersection(retry_ids):
         reasons.append("revision_has_no_effect")
+    if issued and not issued.issubset(set(retry_ids) | set(skipped_ids)):
+        reasons.append("issued_attempt_not_acknowledged")
     if revised_fingerprint in previous_fingerprints:
         reasons.append("revision_cycle_detected")
 
@@ -204,6 +211,7 @@ def apply_accepted_plan_revision(
 
 def _step_snapshot(step: dict[str, Any]) -> dict[str, Any]:
     return {
+        **{key: step[key] for key in ("attempt_of", "kind", "missing_targets", "arguments") if key in step},
         "id": str(step.get("id") or ""),
         "title": str(step.get("title") or "")[:300],
         "detail": str(step.get("detail") or "")[:1000],

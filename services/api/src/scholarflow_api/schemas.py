@@ -1153,7 +1153,38 @@ class AgentPlanResponse(BaseModel):
     artifact: Artifact
 
 
+class AgentSearchAttempt(BaseModel):
+    step_id: str
+    kind: Literal["initial", "supplement", "retry"]
+    query: str
+    sources: list[str]
+    max_results: int
+    reason: str
+    status: str
+    covered: list[str]
+    missing: list[str]
+    conflicts: list[str]
+    gained: list[str]
+    work_count: int
+    evidence_level: str
+    revision_id: str
+    stop_reason: str
+
+
+class AgentRevisionSummary(BaseModel):
+    revision_id: str
+    trigger: str
+    accepted: bool
+    applied: bool
+    executed: bool
+    reasons: list[str]
+
+
 class AgentReportBinding(BaseModel):
+    action_mode: Literal["model", "local", "fallback", "unknown"] = "unknown"
+    search_history: list[AgentSearchAttempt] = Field(default_factory=list)
+    plan_revisions: list[AgentRevisionSummary] = Field(default_factory=list)
+    stop_reason: str = ""
     project_id: str = ""
     plan_artifact_id: str | None = None
     result_artifact_id: str | None = None
