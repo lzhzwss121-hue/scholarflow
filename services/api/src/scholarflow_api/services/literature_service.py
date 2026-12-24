@@ -11,7 +11,6 @@ from scholarflow_api.api_helpers import (
 )
 from scholarflow_api.database import get_connection, utc_now
 from scholarflow_api.literature import (
-    LOW_RECALL_THRESHOLD,
     render_paper_table_json,
     render_paper_table_markdown,
     search_literature,
@@ -29,25 +28,7 @@ from scholarflow_api.schemas import (
     Paper,
     WorkflowStepState,
 )
-
-
-def _literature_step_status(
-    paper_count: int,
-    errors: list[str],
-    relevance_coverage: dict[str, int] | None = None,
-) -> str:
-    coverage = relevance_coverage or {}
-    if paper_count <= 0:
-        return "error" if errors else "blocked"
-    if coverage.get("off_topic_count", 0) > 0 or coverage.get("weak_match_count", 0) > 0:
-        return "partial"
-    if coverage.get("returned_count", paper_count) < LOW_RECALL_THRESHOLD:
-        return "partial"
-    if any(error.startswith("low_recall:") for error in errors):
-        return "partial"
-    if errors:
-        return "partial"
-    return "complete"
+from scholarflow_api.services.workflow_response import literature_step_status as _literature_step_status
 
 
 def list_project_papers(project_id: str) -> list[Paper]:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from scholarflow_api.api_helpers import artifact_ref
+from scholarflow_api.literature import LOW_RECALL_THRESHOLD
 from scholarflow_api.schemas import ArtifactRef, WorkflowStepState
 
 
@@ -29,6 +30,19 @@ def workflow_step_state(
         artifact_refs=make_artifact_refs(artifacts or []),
         updated_at=updated_at,
     )
+
+
+def literature_step_status(
+    paper_count: int, errors: list[str], relevance_coverage: dict[str, int] | None = None,
+) -> str:
+    coverage = relevance_coverage or {}
+    if paper_count <= 0:
+        return "error" if errors else "blocked"
+    if (errors or coverage.get("off_topic_count", 0) > 0
+            or coverage.get("weak_match_count", 0) > 0
+            or coverage.get("returned_count", paper_count) < LOW_RECALL_THRESHOLD):
+        return "partial"
+    return "complete"
 
 
 def direction_step_status(review_status: str, round_read_count: int) -> str:

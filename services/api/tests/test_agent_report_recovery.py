@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -132,6 +133,32 @@ class AgentReportRecoveryTest(unittest.TestCase):
                 "SELECT 1 FROM tool_events WHERE session_id=? AND tool='bounded_agent.complete' AND rowid>?",
                 (row["session_id"], self.before_tools),
             ).fetchone())
+
+    def test_worker_loads_legacy_local_plan_without_execution_metadata(self):
+        run_id = self.queue(local=True)
+        _, plan = self.stored(run_id)
+        for key in ("bounded_agent", "execution_mode", "report_status"):
+            plan.pop(key, None)
+        with get_connection() as connection:
+            connection.execute("UPDATE agent_runs SET plan_json=? WHERE id=?", (json.dumps(plan), run_id))
+        self.finish(run_id)
+        self.search.assert_called_once()
+        self.assertEqual(self.stored(run_id)[1]["execution_mode"], "deterministic_tool_graph")
+
+    def test_malformed_revision_uses_audited_deterministic_policy_once(self):
+        def choose(observation, allowed, budgets):
+            if not observation["last_tool_result"].get("tool"):
+                return AgentActionDecision("tool", "literature_search", replan=True)
+            return self.choose(observation, allowed, budgets)
+
+        self.provider.chooser = choose
+        self.provider.propose_plan_revision = lambda *args: {"invalid": True}
+        run_id = self.queue()
+        self.finish(run_id)
+        self.search.assert_called_once()
+        with get_connection() as db:
+            rows = db.execute("SELECT deterministic_fallback_reason FROM plan_revisions WHERE run_id=?", (run_id,))
+            self.assertEqual([row[0] for row in rows], ["invalid_plan_revision_candidate"])
 
     def test_resume_after_model_requested_revision_keeps_the_selected_action(self):
         def choose(observation, allowed, budgets):
@@ -359,6 +386,28 @@ class AgentReportRecoveryTest(unittest.TestCase):
         self.assertIn("max_runtime_seconds", status.run_status_summary)
         self.assertEqual(status.report_status, "draft")
         self.assert_unpublished(run_id)
+
+    def test_worker_of_different_session_cannot_commit_intent(self):
+        run_id = self.queue()
+        job = lease_next_job("owner")
+        with get_connection() as db:
+            db.execute("UPDATE jobs SET session_id=NULL WHERE id=?", (run_id,))
+        with self.assertRaises(runs.LeaseLost):
+            runs.run_agent_job(job, JobExecution(run_id, "owner"))
+        self.search.assert_not_called()
+        self.assert_unpublished(run_id)
+
+    def test_stale_callback_cannot_close_an_active_lease(self):
+        run_id = self.queue()
+        job = lease_next_job("owner")
+        self.assertEqual(job.id, run_id)
+        before = self.stored(run_id)
+        runs.persist_agent_job_failure(replace(job, status="failed"), RuntimeError("obsolete"))
+        runs.persist_agent_job_cancellation(replace(job, status="cancelled"))
+        self.assertEqual(self.stored(run_id), before)
+        self.expire(run_id)
+        self.finish(run_id)
+        self.search.assert_called_once()
 
     def test_late_worker_callbacks_cannot_replace_committed_report(self):
         run_id = self.queue()

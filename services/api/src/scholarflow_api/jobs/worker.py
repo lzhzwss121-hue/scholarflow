@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import signal
 import socket
@@ -30,6 +31,7 @@ from scholarflow_api.jobs.repository import (
     recover_orphaned_runs,
     renew_lease,
     save_checkpoint,
+    unsettled_agent_failures,
 )
 
 
@@ -80,8 +82,20 @@ class DurableWorker:
             self.worker_id,
             lease_seconds=self.lease_seconds,
         )
-        if job is None:
-            return False
+        if job is not None:
+            self._run_leased_job(job)
+        # Lease expiry can exhaust a job without running its handler. Reconcile
+        # outside any live lease, even on a busy queue; never replay its tools.
+        for failed in unsettled_agent_failures():
+            try:
+                persist_terminal_failure(failed, failed.error)
+            except Exception as error:  # A broken snapshot must not stall the worker.
+                logging.getLogger(__name__).warning(
+                    "Agent failure callback deferred for %s (%s)", failed.id, type(error).__name__,
+                )
+        return job is not None
+
+    def _run_leased_job(self, job: DurableJob) -> None:
         execution = JobExecution(
             job_id=job.id,
             worker_id=self.worker_id,
@@ -105,7 +119,7 @@ class DurableWorker:
                 cancelled = mark_job_cancelled(job.id, self.worker_id)
             except LeaseLost:
                 # The request is durable; only a live owner may acknowledge it.
-                return True
+                return
             persist_terminal_cancellation(cancelled)
         except LeaseLost:
             # A newer worker owns the fencing lease. The stale worker must not
@@ -126,7 +140,6 @@ class DurableWorker:
         finally:
             heartbeat.stop()
             record_worker_heartbeat(self.worker_id)
-        return True
 
 
 class LeaseHeartbeat:

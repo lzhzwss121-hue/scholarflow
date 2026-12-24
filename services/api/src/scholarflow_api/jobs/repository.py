@@ -87,6 +87,22 @@ def get_job(job_id: str) -> DurableJob | None:
     return DurableJob.from_row(row) if row is not None else None
 
 
+def unsettled_agent_failures() -> list[DurableJob]:
+    """Find missing failure callbacks, including a crash just after the lease sweep."""
+    with get_connection() as connection:
+        rows = connection.execute(
+            """
+            SELECT j.* FROM jobs AS j
+            JOIN agent_runs AS r ON r.id = j.id AND r.project_id = j.project_id
+                                AND r.session_id = j.session_id
+            WHERE j.job_type = 'agent_run' AND j.status = 'failed'
+              AND j.attempts >= j.max_attempts AND r.status = 'running'
+            ORDER BY j.completed_at, j.id LIMIT 16
+            """
+        )
+        return [DurableJob.from_row(row) for row in rows]
+
+
 def lease_next_job(
     worker_id: str,
     *,

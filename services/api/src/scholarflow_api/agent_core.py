@@ -1054,6 +1054,22 @@ def validate_tool_arguments(tool: str, arguments: dict) -> dict:
     return clean
 
 
+def validate_agent_action_fields(
+    action: str, tool: str, arguments: dict, replan: bool, allowed_tools: set[str],
+) -> dict:
+    """Authorize JSON, scripted and resumed actions using the same server rules."""
+    if not isinstance(action, str) or not isinstance(tool, str) or action not in {"tool", "finish", "fallback"}:
+        raise ValueError("agent_action_invalid")
+    clean = validate_tool_arguments(tool if action == "tool" else "", arguments)
+    if action == "tool" and tool not in allowed_tools:
+        raise ValueError(f"agent_action_tool_not_allowed: {tool or '<empty>'}")
+    if action != "tool" and tool:
+        raise ValueError("agent_action_non_tool_must_not_select_tool")
+    if not isinstance(replan, bool) or (replan and action != "tool"):
+        raise ValueError("agent_action_replan_invalid")
+    return clean
+
+
 def validate_agent_action_json(
     payload: dict[str, Any],
     *,
@@ -1072,25 +1088,13 @@ def validate_agent_action_json(
         raise ValueError(
             "agent_action_extra_fields: " + ", ".join(sorted(extra_fields))
         )
-    if not isinstance(payload.get("action"), str) or not isinstance(payload.get("tool", ""), str):
-        raise ValueError("agent_action_invalid")
-    action = payload["action"]
-    if action not in {"tool", "finish", "fallback"}:
-        raise ValueError("agent_action_invalid")
-    tool = str(payload.get("tool") or "")
-    arguments = validate_tool_arguments(tool if action == "tool" else "", payload.get("arguments", {}))
-    if action == "tool" and tool not in allowed_tools:
-        raise ValueError(f"agent_action_tool_not_allowed: {tool or '<empty>'}")
-    if action != "tool" and tool:
-        raise ValueError("agent_action_non_tool_must_not_select_tool")
+    action = payload.get("action")
+    tool = payload.get("tool", "")
+    replan = payload.get("replan", False)
+    arguments = validate_agent_action_fields(action, tool, payload.get("arguments", {}), replan, allowed_tools)
     reasoning_summary = payload.get("reasoning_summary")
     if not isinstance(reasoning_summary, str) or not reasoning_summary.strip():
         raise ValueError("agent_action_reasoning_summary_missing")
-    replan = payload.get("replan", False)
-    if not isinstance(replan, bool):
-        raise ValueError("agent_action_replan_invalid")
-    if replan and action != "tool":
-        raise ValueError("agent_action_replan_invalid")
     return AgentActionDecision(
         action=action,  # type: ignore[arg-type]
         tool=tool,
