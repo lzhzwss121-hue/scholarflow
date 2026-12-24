@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Literal
@@ -14,7 +15,8 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from scholarflow_api.database import get_connection, init_db, utc_now
 from scholarflow_api.full_text import parse_pdf_bytes
-from scholarflow_api.rag_index import index_paper_full_text
+from scholarflow_api.rag_context import complete_quote_span
+from scholarflow_api.rag_index import chunk_checksum, index_paper_full_text
 from scholarflow_api.real_paper_evaluation import (
     EvidenceLocator,
     PredictedCitation,
@@ -32,7 +34,7 @@ from scholarflow_api.real_paper_dataset import (
 from scholarflow_api.schemas import RagAnswerRequest
 
 
-RUNNER_VERSION = "real_paper_prediction_runner.v2"
+RUNNER_VERSION = "real_paper_prediction_runner.v3"
 RAG_SERVICE_NAME = "rag_service.create_project_rag_answer"
 
 # These labels may be loaded later by the evaluator, but they are deliberately
@@ -230,6 +232,7 @@ def run_real_paper_predictions(
     manifest = load_resource_manifest(resources_path)
     resources = {resource.paper_id: resource for resource in manifest.resources}
     run_root.mkdir(parents=True, exist_ok=True)
+    run_root = Path(tempfile.mkdtemp(prefix="run-", dir=run_root))
 
     predictions: list[RealPaperCasePrediction] = []
     for case in runtime_dataset.cases:
@@ -347,6 +350,8 @@ def _run_case(
         pdf_url=resource.source_url,
         source="user_uploaded_pdf",
     )
+    if extracted.page_count != actual_page_count:
+        raise CaseBlockedError("The production parser did not cover the declared PDF page count.")
     qualification = extracted.evidence_qualification()
     if qualification.level != "full_text" or not qualification.verified:
         detail = extracted.error or qualification.reason
@@ -428,13 +433,33 @@ def _normalize_rag_response(
     isolation_id: str,
 ) -> RealPaperCasePrediction:
     retrieval = response.get("retrieval") or {}
+    kind = response.get("answer_kind")
+    if response.get("status") == "failed" or retrieval.get("status") == "failed":
+        raise RuntimeError("offline RAG retrieval or generation failed")
+    if kind not in {"grounded_synthesis", "extractive_evidence", "no_answer"}:
+        raise ValueError(f"unexpected RAG answer kind: {kind}")
+    refused = kind == "no_answer"
+    if response.get("status") == "no_reliable_hit" and not refused:
+        raise ValueError("no_reliable_hit cannot publish an answer")
+    # Extract only spans emitted by the production verifier, never a gold quote.
+    spans: dict[str, list[tuple[int, int, str]]] = {}
+    for claim in response.get("claims") or []:
+        if (claim.get("verification") or {}).get("status") != "supported":
+            continue
+        if refused:
+            raise ValueError("a refusal cannot publish a supported claim")
+        for span in claim.get("quote_spans") or []:
+            key = span["citation_id"]
+            if key not in claim.get("citation_ids", []):
+                raise ValueError("quote span does not belong to a cited source")
+            spans.setdefault(key, []).append((span["start"], span["end"], claim["statement"]))
     retrieved = [
         _normalize_citation(item, source_identity=source_identity)
         for item in retrieval.get("hits") or []
         if isinstance(item, dict)
     ]
     answer_citations = [
-        _normalize_citation(item, source_identity=source_identity)
+        _normalize_citation(item, source_identity=source_identity, spans=spans.get(item["citation_id"], []))
         for item in response.get("citations") or []
         if isinstance(item, dict)
     ]
@@ -445,10 +470,8 @@ def _normalize_rag_response(
         )
     )
     used = [citation for citation in answer_citations if citation.citation_id in used_ids]
-    refused = (
-        response.get("status") == "no_reliable_hit"
-        or response.get("answer_kind") == "no_answer"
-    )
+    if used_ids != {citation.citation_id for citation in used}:
+        raise ValueError("published citation ID absent from answer citations")
     claims = [] if refused else [
         _normalize_claim(item)
         for item in response.get("claims") or []
@@ -477,6 +500,7 @@ def _normalize_rag_response(
         case_id=case.case_id,
         project_id=case.project_id,
         refused=refused,
+        answer_kind="no_answer" if refused else "answer",
         answer=str(response.get("answer") or ""),
         execution_status=execution_status,
         error="",
@@ -492,11 +516,24 @@ def _normalize_citation(
     raw: dict[str, Any],
     *,
     source_identity: PredictionSourceIdentity,
+    spans: list[tuple[int, int, str]] | None = None,
 ) -> PredictedCitation:
     page = raw.get("page_start")
-    chunk_index = int(raw.get("chunk_index") or 0)
-    chunk_hash = str(raw.get("chunk_hash") or "")
+    chunk_index = int(raw["chunk_index"])
     section = str(raw.get("section") or "")
+    text = str(raw.get("text") or "")
+    chunk_hash = chunk_checksum(source="pdf.full_text", section=section, page=page, text=text)
+    if (raw.get("source") != "pdf.full_text" or raw.get("chunk_hash") != chunk_hash
+            or raw.get("paper_id") != source_identity.paper_id):
+        raise ValueError("citation does not match the indexed full-text block")
+    quotes = set()
+    for start, end, statement in spans or []:
+        if complete_quote_span(statement, text, start, end) != (start, end):
+            raise ValueError("citation quote does not match its recorded span")
+        quotes.add(text[start:end])
+    # Retrieval has no selected span. Preserve the v1 block-text checksum
+    # there; for a used citation only one unambiguous quote has a single hash.
+    excerpt = text if spans is None else next(iter(quotes)) if len(quotes) == 1 else ""
     raw_semantic = raw.get("semantic_locator")
     semantic_locator = (
         EvidenceLocator.model_validate(raw_semantic)
@@ -511,7 +548,7 @@ def _normalize_citation(
         normalized_section=normalize_section(section),
         chunk_index=chunk_index,
         chunk_hash=chunk_hash,
-        evidence_excerpt_hash=evidence_excerpt_checksum(str(raw.get("text") or "")),
+        evidence_excerpt_hash=evidence_excerpt_checksum(excerpt),
     )
     return PredictedCitation(
         citation_id=str(raw.get("citation_id") or ""),

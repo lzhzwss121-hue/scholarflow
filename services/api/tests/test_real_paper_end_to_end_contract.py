@@ -13,7 +13,12 @@ from scholarflow_api.rag_index import (
     build_paper_chunks,
     index_paper_full_text as real_index_paper_full_text,
 )
-from scholarflow_api.real_paper_dataset import RealPaperDataset
+from scholarflow_api.real_paper_dataset import (
+    RealPaperDataset,
+    evidence_excerpt_checksum,
+    validate_development_sources,
+    write_real_paper_dataset,
+)
 from scholarflow_api.real_paper_evaluation import (
     RealPaperPredictionSet,
     evaluate_real_paper_predictions,
@@ -27,7 +32,7 @@ from scholarflow_api.services.rag_service import (
 )
 
 
-def _build_fixed_pdf(path: Path) -> tuple[bytes, str]:
+def _build_fixed_pdf(path: Path, *, findings: tuple[str, str] | None = None) -> tuple[bytes, str]:
     from pypdf import PdfWriter
     from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
@@ -52,6 +57,8 @@ def _build_fixed_pdf(path: Path) -> tuple[bytes, str]:
             "Method Alpha reports an error rate of 12 percent on Dataset A. "
             "The comparison uses the official Dataset A test split. "
         )
+        if findings:
+            finding = findings[page_number - 1] + " "
         body = finding + (
             "Method Alpha Dataset A error rate reproducibility baselines ablations "
             "limitations and comparison details are reported for audit. "
@@ -185,6 +192,24 @@ class RealPaperEndToEndContractTest(unittest.TestCase):
             "case_types": ["answerable", "table", "dataset_metric"],
         }
 
+    def _development_case(self) -> dict:
+        case = self._answerable_case()
+        locator = {
+            "kind": "paragraph", "value": "Results paragraph", "page": 1,
+            "paragraph": "finding", "section": "Results",
+        }
+        case.update(
+            development_status="generated", label_origin="generated", evidence_type="main_text",
+            evidence_locator=locator, semantic_locator=locator, case_types=["answerable", "dataset_metric"],
+            answer_expectation={
+                "comparator": "numeric_with_unit", "expected_value": 12, "expected_unit": "percent",
+                "required_terms": ["Method Alpha", "Dataset A", "error rate"],
+            },
+        )
+        case["acceptable_citations"][0]["locator"] = locator
+        case["acceptable_source_anchors"][0].update(chunk_hash="", status="pending")
+        return case
+
     def _refusal_case(self) -> dict[str, object]:
         case = self._answerable_case()
         paragraph = {
@@ -221,6 +246,7 @@ class RealPaperEndToEndContractTest(unittest.TestCase):
         cases: list[dict[str, object]],
         *,
         include_resource: bool = True,
+        development: bool = False,
     ) -> tuple[Path, Path, Path]:
         cases_path = self.root / "cases.json"
         resources_path = self.root / "resources.json"
@@ -228,9 +254,9 @@ class RealPaperEndToEndContractTest(unittest.TestCase):
         cases_path.write_text(
             json.dumps(
                 {
-                    "schema_version": "real_paper_dataset.v2",
+                    "schema_version": "real_paper_dataset.v3" if development else "real_paper_dataset.v2",
                     "dataset_id": "real-paper-e2e-contract",
-                    "evaluation_tier": "real_paper_unreviewed",
+                    "evaluation_tier": "development_benchmark" if development else "real_paper_unreviewed",
                     "description": "Synthetic fixed-PDF end-to-end contract.",
                     "target_case_count": 50,
                     "cases": cases,
@@ -278,6 +304,205 @@ class RealPaperEndToEndContractTest(unittest.TestCase):
             top_k=1,
         )
         return dataset, predictions
+
+    def _validate_development(self, case: dict):
+        path, resources, _ = self._write_inputs([case], development=True)
+        dataset = RealPaperDataset.model_validate_json(path.read_text(encoding="utf-8"))
+        return validate_development_sources(dataset, resources)
+
+    def test_development_auto_anchor_through_production_pdf_and_answer(self) -> None:
+        case = self._development_case()
+        dataset, validation = self._validate_development(case)
+        self.assertEqual(validation["validated_count"], 1, validation)
+        checked = dataset.cases[0]
+        self.assertEqual(checked.development_status, "validated")
+        anchor, = checked.acceptable_source_anchors
+        self.assertEqual(anchor.status, "verified")
+        self.assertEqual(anchor.evidence_excerpt_hash, evidence_excerpt_checksum(case["evidence_excerpt"]))
+        path = self.root / "validated.json"
+        write_real_paper_dataset(dataset, path)
+        runtime_case, = load_runtime_cases(path).cases
+        self.assertEqual(set(runtime_case.model_dump()), {
+            "case_id", "project_id", "paper_id", "title", "source_url", "paper_version",
+            "source_hash", "source_page_count", "question",
+        })
+        predictions = run_real_paper_predictions(
+            cases_path=path, resources_path=self.root / "resources.json",
+            output_path=self.root / "development-predictions.json",
+        )
+        prediction, = predictions.cases
+        self.assertIn("12 percent", prediction.answer)
+        metrics = evaluate_real_paper_predictions(dataset, predictions)["metrics"]
+        self.assertEqual(metrics["final_answer_correct"], 1, metrics)
+        self.assertEqual(metrics["citation_binding_correct"], 1)
+        self.assertEqual(metrics["machine_anchor_accuracy"], 1)
+        self.assertEqual(prediction.answer_kind, "answer")
+        self.assertEqual(anchor.chunk_hash, self.gold_chunk.chunk_hash)
+        self.assertNotEqual(anchor.chunk_hash, anchor.evidence_excerpt_hash)
+        locator = prediction.used_citations[0].machine_locator
+        self.assertEqual(locator.chunk_hash, anchor.chunk_hash)
+        self.assertEqual(locator.evidence_excerpt_hash, anchor.evidence_excerpt_hash)
+        position = validation["case_results"][0]["source_match"]
+        self.assertEqual(position["chunk_index"], locator.chunk_index)
+        self.assertEqual(self.gold_chunk.chunk_text[position["start"]:position["end"]], case["evidence_excerpt"])
+        repeated, _ = validate_development_sources(dataset, self.root / "resources.json")
+        self.assertEqual(repeated, dataset)
+
+    def test_wrong_gold_and_expectation_cannot_validate_each_other(self) -> None:
+        for old, new in (("12", "99"), ("Method Alpha", "Method Beta"), ("Dataset A", "Dataset B"),
+                         ("reports", "does not report"), ("reports an error rate of", "reduces error rate by"),
+                         ("percent", "seconds"), ("error rate", "accuracy"), ("Dataset A", "Dataset A only at x4")):
+            with self.subTest(label=new):
+                case = self._development_case()
+                case["gold_claim"] = case["gold_claim"].replace(old, new)
+                case["expected_answer"] = case["gold_claim"]
+                expectation = case["answer_expectation"]
+                expectation["required_terms"] = []
+                if old == "12":
+                    expectation["expected_value"] = 99
+                if old == "percent":
+                    expectation["expected_unit"] = "seconds"
+                rejected, validation = self._validate_development(case)
+                self.assertEqual(validation["validated_count"], 0)
+                self.assertEqual(rejected.cases[0].development_status, "invalid")
+                self.assertIn("evidence_excerpt", " ".join(rejected.cases[0].validation_errors))
+
+    def test_development_rechecks_every_prefilled_anchor_and_excerpt(self) -> None:
+        for key, bad in (("chunk_hash", "0" * 64), ("evidence_excerpt_hash", "f" * 64),
+                         ("normalized_section", "methods"), ("page", 2)):
+            with self.subTest(key=key):
+                case = self._development_case()
+                anchor = case["acceptable_source_anchors"][0]
+                anchor.update(status="verified", chunk_hash=self.gold_chunk.chunk_hash)
+                case["acceptable_source_anchors"].append({**anchor, key: bad})
+                rejected, validation = self._validate_development(case)
+                self.assertEqual(validation["validated_count"], 0)
+                self.assertIn(key, " ".join(rejected.cases[0].validation_errors))
+        case = self._development_case()
+        case["evidence_excerpt_hash"] = "a" * 64
+        self.assertEqual(self._validate_development(case)[1]["validated_count"], 0)
+
+    def test_validated_source_cannot_disagree_with_legacy_answer_or_approve_a_loose_alias(self) -> None:
+        for field in ("expected_answer", "answer_expectation"):
+            with self.subTest(field=field):
+                case = self._development_case()
+                if field == "expected_answer":
+                    case[field] = case["gold_claim"].replace("12", "99")
+                else:
+                    case[field] = {"comparator": "normalized_text", "expected_value": "99%",
+                                   "accepted_aliases": [case["gold_claim"]]}
+                _, result = self._validate_development(case)
+                self.assertEqual(result["validated_count"], 0)
+
+    def test_repeated_or_truncated_quote_does_not_identify_one_fact(self) -> None:
+        for excerpt, reason in (
+            ("Method Alpha Dataset A error rate reproducibility baselines ablations "
+             "limitations and comparison details are reported for audit.", "ambiguous"),
+            ("Method Alpha reports an error rate of 12 percent", "incomplete"),
+        ):
+            case = self._development_case()
+            case.update(evidence_excerpt=excerpt, gold_claim=excerpt,
+                        answer_expectation={"comparator": "normalized_text", "expected_value": excerpt})
+            rejected, validation = self._validate_development(case)
+            self.assertEqual(validation["validated_count"], 0)
+            self.assertIn(reason, " ".join(rejected.cases[0].validation_errors))
+
+    def test_refusal_probe_absence_does_not_prove_absence_of_evidence(self) -> None:
+        case = self._refusal_case()
+        case.update(question="What error rate does Method Alpha report on Dataset A?",
+                    refusal_probe_terms=["error equals twelve per cent"])
+        rejected, validation = self._validate_development(case)
+        self.assertEqual(validation["validated_count"], 0)
+        self.assertIn("refusal", " ".join(rejected.cases[0].validation_errors))
+
+    def test_matching_source_and_label_cannot_answer_a_different_question(self) -> None:
+        for question in (
+            "What error rate does Method Beta report on Dataset A?",
+            "What error rate does Method Alpha report on Dataset B?",
+            "What accuracy does Method Alpha report on Dataset A?",
+            "What error rate does Method Alpha report on Dataset A in zero-shot mode?",
+        ):
+            with self.subTest(question=question):
+                case = self._development_case()
+                case["question"] = question
+                rejected, result = self._validate_development(case)
+                self.assertEqual(result["validated_count"], 0)
+                self.assertIn("question", " ".join(rejected.cases[0].validation_errors))
+
+    def test_negated_other_metric_or_dataset_is_not_a_refusal_witness(self) -> None:
+        for statement in (
+            "Method Alpha does not report accuracy on Dataset Z; latency was 55%.",
+            "Method Alpha does not report latency for Dataset ZZ.",
+            "Method Beta does not report latency for Dataset Z.",
+        ):
+            with self.subTest(statement=statement):
+                self.pdf_bytes, self.source_hash = _build_fixed_pdf(
+                    self.pdf_path, findings=(statement, "Method Alpha reports nothing further."),
+                )
+                case = self._refusal_case()
+                case.update(question="What latency does Method Alpha report on Dataset Z?",
+                            refusal_probe_terms=["Method Alpha achieves a latency of"])
+                self.assertEqual(self._validate_development(case)[1]["validated_count"], 0)
+
+    def test_numeric_gold_may_be_terse_only_when_the_question_supplies_the_scope(self) -> None:
+        case = self._development_case()
+        case["answer_expectation"]["required_terms"] = []
+        case["gold_claim"] = "12%"
+        self.assertEqual(self._validate_development(case)[1]["validated_count"], 1)
+        case["question"] = "What value is given?"
+        self.assertEqual(self._validate_development(case)[1]["validated_count"], 0)
+
+    def test_unavailable_manifest_cannot_reconfirm_old_success(self) -> None:
+        previous, _ = self._validate_development(self._development_case())
+        unchecked, result = validate_development_sources(previous, None)
+        self.assertEqual(result["status"], "blocked_missing_resources")
+        self.assertEqual(result["validated_count"], 0)
+        self.assertEqual(unchecked.cases[0].development_status, "generated")
+
+    def test_explicit_non_reporting_requires_a_matching_scope_and_no_counterexample(self) -> None:
+        absence = "Method Alpha does not report latency on Dataset Z."
+        for other, expected in (
+            ("Method Alpha reports latency of 5 seconds on Dataset A.", 1),
+            ("Method Alpha reports latency of 5 seconds on Dataset Z.", 0),
+        ):
+            with self.subTest(other=other):
+                self.pdf_bytes, self.source_hash = _build_fixed_pdf(self.pdf_path, findings=(absence, other))
+                case = self._refusal_case()
+                case.update(question="What latency does Method Alpha report on Dataset Z?",
+                            refusal_probe_terms=["Method Alpha achieves a latency of"])
+                checked, result = self._validate_development(case)
+                self.assertEqual(result["validated_count"], expected, checked.cases[0].validation_errors)
+                if expected:
+                    path = self.root / "checked.json"
+                    write_real_paper_dataset(checked, path)
+                    predictions = run_real_paper_predictions(
+                        cases_path=path, resources_path=self.root / "resources.json",
+                        output_path=self.root / "refusal.json",
+                    )
+                    self.assertEqual(predictions.cases[0].answer_kind, "no_answer")
+                    scores = evaluate_real_paper_predictions(checked, predictions)
+                    self.assertEqual(scores["metrics"]["final_answer_correct"], 1)
+
+    def test_lexical_equivalent_but_not_an_alias_that_changes_the_fact(self) -> None:
+        case = self._development_case()
+        case["gold_claim"] = case["gold_claim"].replace("12 percent", "12%")
+        self.assertEqual(self._validate_development(case)[1]["validated_count"], 1)
+        case["answer_expectation"] = {
+            "comparator": "normalized_text", "expected_value": case["gold_claim"],
+            "accepted_aliases": [case["evidence_excerpt"]],
+        }
+        case["gold_claim"] = case["gold_claim"].replace("12%", "99%")
+        case["answer_expectation"]["expected_value"] = case["gold_claim"]
+        self.assertEqual(self._validate_development(case)[1]["validated_count"], 0)
+
+    def test_repeated_prediction_runs_never_reuse_a_case_database(self) -> None:
+        cases, resources, _ = self._write_inputs([self._answerable_case()])
+        work = self.root / "same-workspace"
+        for i in range(2):
+            result = run_real_paper_predictions(cases_path=cases, resources_path=resources,
+                                                output_path=self.root / f"p{i}.json", work_dir=work)
+            self.assertEqual(result.cases[0].execution_status, "partial")
+            self.assertEqual(len(list(work.rglob("*.sqlite3"))), i + 1)
 
     def test_pdf_rag_prediction_evaluation_uses_machine_anchor_not_citation_id(self) -> None:
         cases_path, resources_path, output_path = self._write_inputs(
@@ -394,6 +619,7 @@ class RealPaperEndToEndContractTest(unittest.TestCase):
         )
         refusal = refusal_predictions.cases[0]
         self.assertTrue(refusal.refused)
+        self.assertEqual(refusal.answer_kind, "no_answer")
         self.assertEqual(refusal.used_citations, [])
         self.assertEqual(refusal.claims, [])
 

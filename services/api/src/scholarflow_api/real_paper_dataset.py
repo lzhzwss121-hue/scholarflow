@@ -7,11 +7,23 @@ import re
 import sys
 from collections import Counter
 from datetime import date, datetime
+from decimal import Decimal
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from scholarflow_api import real_paper_facts as facts
+from scholarflow_api.full_text import parse_pdf_bytes
+from scholarflow_api.rag_context import complete_quote_span, evidence_sentences, sentence_window
+from scholarflow_api.rag_focus import QuestionFocus
+from scholarflow_api.rag_index import (
+    PaperChunkRecord,
+    build_paper_chunks,
+    normalize_inline_text,
+    parse_located_text_blocks,
+)
 
 
 REAL_PAPER_DATASET_SCHEMA_VERSION = "real_paper_dataset.v3"
@@ -227,11 +239,11 @@ class MachineLocator(StrictModel):
 
 
 class AcceptableSourceAnchor(StrictModel):
-    """Human-approved machine anchor for one fixed paper version.
+    """Source-verified machine anchor for one fixed paper version.
 
     Draft cases may carry a pending anchor with no chunk/excerpt hash.  Such an
     anchor documents the intended source/page but cannot receive machine-anchor
-    credit until an actual fixed-PDF run has been reviewed.
+    credit until the position is verified against the fixed PDF.
     """
 
     paper_id: str = Field(min_length=1, max_length=200)
@@ -968,7 +980,8 @@ def compare_answer_expectation(
     format_valid = bool(actual) and not refusal_signal
     value_correct = False
     unit_correct = True
-    slot_conditions_correct = True
+    fact_conditions_correct = True
+    local_fact = comparator in {"numeric", "numeric_with_unit", "required_fact_slots"}
 
     if not format_valid:
         reasons.append("answer_format_invalid: expected a non-refusal answer")
@@ -994,34 +1007,10 @@ def compare_answer_expectation(
         }
         format_valid = bool(actual_values)
         value_correct = actual_values == expected_values
-    elif comparator in {"numeric", "numeric_with_unit"}:
-        actual_numbers = _extract_numbers(actual)
-        expected_numbers = _expected_numbers(expectation.expected_value)
-        format_valid = bool(actual_numbers)
-        value_correct = _numbers_match(
-            expected_numbers,
-            actual_numbers,
-            absolute_tolerance=expectation.absolute_tolerance,
-            relative_tolerance=expectation.relative_tolerance,
+    elif local_fact:
+        format_valid, value_correct, unit_correct, fact_conditions_correct = _match_bound_facts(
+            expectation, actual, expected_reference, reasons
         )
-        if comparator == "numeric_with_unit":
-            expected_unit = _canonical_unit(expectation.expected_unit)
-            actual_units = set(_answer_units(actual))
-            unit_correct = bool(expected_unit) and expected_unit in actual_units
-            format_valid = format_valid and bool(actual_units)
-    elif comparator == "required_fact_slots":
-        slots = expectation.expected_value if isinstance(expectation.expected_value, dict) else {}
-        value_correct, slot_conditions_correct, slot_reasons = _match_fact_slots(
-            slots,
-            actual,
-            expectation,
-        )
-        reasons.extend(slot_reasons)
-        if expectation.expected_unit:
-            expected_unit = _canonical_unit(expectation.expected_unit)
-            unit_correct = expected_unit in set(_answer_units(actual))
-        else:
-            unit_correct = True
     else:  # pragma: no cover - Literal + Pydantic make this defensive only.
         format_valid = False
         reasons.append(f"unsupported_comparator: {comparator}")
@@ -1031,11 +1020,9 @@ def compare_answer_expectation(
     if not unit_correct:
         reasons.append("answer_unit_mismatch")
 
-    required_conditions_correct = _conditions_match(expectation, actual)
-    if comparator == "required_fact_slots":
-        required_conditions_correct = required_conditions_correct and slot_conditions_correct
+    required_conditions_correct = fact_conditions_correct and _conditions_match(expectation, actual)
     reference = expected_reference.strip()
-    if reference and _has_negation(reference) != _has_negation(actual):
+    if not local_fact and reference and _has_negation(reference) != _has_negation(actual):
         required_conditions_correct = False
         reasons.append("negation_mismatch")
     if not required_conditions_correct and not any(
@@ -1054,68 +1041,14 @@ def compare_answer_expectation(
     )
 
 
-def _answer_units(value: str) -> tuple[str, ...]:
-    normalized = _norm(value)
-    patterns = (
-        (r"(?<!\w)(?:percentage points?|percent points?|百分点|个百分点|pp)(?!\w)", "percentage_point"),
-        (r"%|(?<!\w)(?:percent|percentage)(?!\s+points?)(?!\w)|百分比", "percent"),
-        (r"(?<!\w)bleu(?:\s+score)?(?!\w)", "bleu"),
-        (r"(?<!\w)db(?!\w)|分贝", "db"),
-        (r"(?<!\w)f1(?:\s+score)?(?!\w)", "f1"),
-        (r"(?<!\w)rouge(?:-[l12])?(?!\w)", "rouge"),
-        (r"(?<!\w)accuracy(?!\w)|准确率", "accuracy"),
-        (r"(?<!\w)(?:seconds?|secs?)(?!\w)|秒", "second"),
-        (r"(?<!\w)ms(?!\w)|毫秒", "millisecond"),
-        (r"(?<!\w)gb(?!\w)", "gb"),
-        (r"(?<!\w)mb(?!\w)", "mb"),
-    )
-    matches: list[tuple[int, str]] = []
-    for pattern, canonical in patterns:
-        matches.extend((match.start(), canonical) for match in re.finditer(pattern, normalized))
-    return tuple(unit for _, unit in sorted(matches))
-
-
-def _canonical_unit(value: str) -> str:
-    units = _answer_units(value)
-    if units:
-        return units[0]
-    return _norm(value).replace(" ", "_")
-
-
-def _extract_numbers(value: str) -> list[float]:
-    return [float(item) for item in re.findall(r"[-+]?\d+(?:\.\d+)?", value)]
-
-
-def _expected_numbers(value: object) -> list[float]:
+def _expected_numbers(value: object) -> list[Decimal]:
     if isinstance(value, bool) or value is None:
         return []
     if isinstance(value, (int, float)):
-        return [float(value)]
+        return [Decimal(str(value))]
     if isinstance(value, str):
-        return _extract_numbers(value)
+        return [item.value for item in facts.measurements(value)]
     return []
-
-
-def _numbers_match(
-    expected: list[float],
-    actual: list[float],
-    *,
-    absolute_tolerance: float,
-    relative_tolerance: float,
-) -> bool:
-    if not expected or not actual:
-        return False
-    return all(
-        any(
-            abs(actual_value - expected_value)
-            <= max(
-                absolute_tolerance,
-                relative_tolerance * abs(expected_value),
-            )
-            for actual_value in actual
-        )
-        for expected_value in expected
-    )
 
 
 def _legacy_answer_expectation(case: RealPaperEvaluationCase) -> AnswerExpectation:
@@ -1132,31 +1065,9 @@ def _legacy_answer_expectation(case: RealPaperEvaluationCase) -> AnswerExpectati
         comparator = "numeric_with_unit"
     else:
         comparator = "normalized_text"
-    source_units = _answer_units(source)
-    expected_unit = (
-        next(
-            (
-                unit
-                for unit in (
-                    "percentage_point",
-                    "percent",
-                    "bleu",
-                    "db",
-                    "f1",
-                    "rouge",
-                    "second",
-                    "millisecond",
-                    "gb",
-                    "mb",
-                    "accuracy",
-                )
-                if unit in source_units
-            ),
-            "",
-        )
-        if comparator == "numeric_with_unit"
-        else ""
-    )
+    expected_unit = ""
+    if comparator == "numeric_with_unit":
+        expected_unit = next((item.unit for item in facts.measurements(source) if item.unit), "")
     if comparator == "numeric_with_unit" and not expected_unit:
         # Old malformed numeric_unit records remain readable, but cannot be
         # promoted to a validated dataset by deterministic validation.
@@ -1198,36 +1109,110 @@ def _parse_unordered_values(value: str) -> set[str]:
     }
 
 
-def _match_fact_slots(
-    slots: dict[str, str | int | float | bool],
-    actual: str,
+def _match_bound_facts(
     expectation: AnswerExpectation,
-) -> tuple[bool, bool, list[str]]:
-    value_correct = True
-    conditions_correct = True
-    reasons: list[str] = []
-    condition_names = {"condition", "conditions", "qualifier", "constraint"}
-    for name, expected in slots.items():
-        if isinstance(expected, bool):
-            matched = _coerce_boolean(actual) == expected
-        elif isinstance(expected, (int, float)):
-            matched = _numbers_match(
-                [float(expected)],
-                _extract_numbers(actual),
-                absolute_tolerance=expectation.absolute_tolerance,
-                relative_tolerance=expectation.relative_tolerance,
-            )
-        else:
-            matched = _contains_term(actual, str(expected))
-        if name.casefold() in condition_names:
-            conditions_correct = conditions_correct and matched
-            if not matched:
-                reasons.append(f"missing_fact_condition: {name}")
-        else:
-            value_correct = value_correct and matched
-            if not matched:
-                reasons.append(f"missing_fact_slot: {name}")
-    return value_correct, conditions_correct, reasons
+    actual: str,
+    reference: str,
+    reasons: list[str],
+) -> tuple[bool, bool, bool, bool]:
+    """Require a local witness, never a Cartesian product of numbers and units."""
+    slots = expectation.expected_value
+    numeric = {}
+    terms = {}
+    if isinstance(slots, dict):
+        for key, value in slots.items():
+            if type(value) in (float, int) or (
+                isinstance(value, str) and re.fullmatch(r"[+\-−]?\d+(?:\.\d+)?", value)
+            ):
+                numeric[key] = Decimal(facts.clean(str(value)))
+            else:
+                terms[key] = value
+    else:
+        values = _expected_numbers(slots)
+        if len(values) != 1:
+            reasons.append("ambiguous_expected_measurement")
+            return False, False, False, False
+        numeric["value"] = values[0]
+
+    clauses = facts.fact_clauses(actual)
+    unit = facts.unit_name(expectation.expected_unit)
+    candidates = [(clause, fact) for clause in clauses for fact in facts.measurements(clause)]
+    format_valid = bool(candidates) if numeric or unit else bool(clauses)
+    if unit:
+        format_valid = format_valid and any(fact.unit for _, fact in candidates)
+    value_correct = unit_correct = conditions_correct = True
+    matched: dict[str, str] = {}
+    references = facts.fact_clauses(reference)
+    if facts.retracted(actual):
+        conditions_correct = False
+        reasons.append("measurement_retracted")
+    if numeric:
+        for key, target in numeric.items():
+            # Named measurements (e.g. precision, recall) must bind to their
+            # own key, even when two slots happen to have identical values.
+            generic = key.casefold() in {"value", "amount", "result", "score", "number"}
+            sources = [text for text in references if generic or _contains_term(text, key)]
+            source = sources[0] if len(sources) == 1 else reference
+            named = [(text, fact) for text, fact in candidates if generic or _contains_term(text, key)]
+            bound = [(text, fact) for text, fact in named if not unit or fact.unit == unit]
+            if not bound and unit:
+                unit_correct = False
+            # Keep the value diagnostic independent for one unambiguous
+            # measurement with the wrong unit. Such an answer still fails.
+            options = bound or named
+            if (
+                len(options) != 1
+                or len(facts.measurements(options[0][0])) != 1
+                or options[0][0] in matched
+                or (len(named) > 1 and any(not fact.unit for _, fact in named))
+            ):
+                reasons.append(f"missing_or_ambiguous_measurement: {key}")
+                value_correct = False
+                continue
+            text, fact = options[0]
+            matched[text] = source
+            if not unit and source:
+                original = facts.measurements(source)
+                if len(original) == 1 and original[0].unit != fact.unit:
+                    unit_correct = False
+            if not facts.matches_value(
+                fact, target, expectation.absolute_tolerance, expectation.relative_tolerance,
+            ):
+                value_correct = False
+                if isinstance(slots, dict):
+                    reasons.append(f"missing_fact_slot: {key}")
+    else:
+        matched = dict.fromkeys(clauses, reference)
+        if unit:
+            unit_correct = len(candidates) == 1 and candidates[0][1].unit == unit
+
+    for text, source in matched.items():
+        for key, value in terms.items():
+            present = (_coerce_boolean(text) == value if isinstance(value, bool)
+                       else _contains_term(text, str(value)))
+            if not present:
+                if key.casefold() in {"condition", "conditions", "qualifier", "constraint"}:
+                    conditions_correct = False
+                    reasons.append(f"missing_fact_condition: {key}")
+                else:
+                    value_correct = False
+                    reasons.append(f"missing_fact_slot: {key}")
+        if not _conditions_match(expectation, text):
+            conditions_correct = False
+        if numeric and facts.unreported(text):
+            conditions_correct = False
+            reasons.append("measurement_not_reported")
+        if source:
+            if _has_negation(source) != _has_negation(text):
+                conditions_correct = False
+                reasons.append("negation_mismatch")
+            if facts.relations(source) != facts.relations(text):
+                conditions_correct = False
+                reasons.append("relation_mismatch")
+            if not facts.reference_terms(source) <= facts.reference_terms(text):
+                conditions_correct = False
+                reasons.append("reference_subject_metric_or_condition_mismatch")
+    return format_valid, value_correct, unit_correct, conditions_correct
 
 
 def _conditions_match(expectation: AnswerExpectation, actual: str) -> bool:
@@ -1246,10 +1231,10 @@ def _contains_term(value: str, term: str) -> bool:
     normalized_term = _norm(term)
     if not normalized_term:
         return False
-    if re.fullmatch(r"[a-z0-9_+.-]+", normalized_term):
+    if re.fullmatch(r"[a-z0-9_+ .-]+", normalized_term):
         return bool(
             re.search(
-                rf"(?<![a-z0-9_]){re.escape(normalized_term)}(?![a-z0-9_])",
+                rf"(?<![a-z0-9_])(?<![a-z0-9][.-]){re.escape(normalized_term)}(?![a-z0-9_]|[.-][a-z0-9])",
                 normalized_value,
             )
         )
@@ -1339,7 +1324,7 @@ def normalize_section(value: str) -> str:
 
 
 def evidence_excerpt_checksum(value: str) -> str:
-    normalized = re.sub(r"\s+", " ", value).strip()
+    normalized = normalize_inline_text(value)
     return (
         hashlib.sha256(normalized.encode("utf-8")).hexdigest()
         if normalized
@@ -1347,171 +1332,159 @@ def evidence_excerpt_checksum(value: str) -> str:
     )
 
 
+def _locate_development_excerpt(
+    case: RealPaperEvaluationCase, chunks: list[PaperChunkRecord],
+) -> tuple[dict[str, Any] | None, list[str]]:
+    """Associate one complete source quote with one production chunk; never guess by page."""
+    quote = normalize_inline_text(case.evidence_excerpt)
+    if not quote:
+        return None, ["answerable case has no evidence_excerpt"]
+    section = case.normalized_section
+    candidates = [
+        chunk for chunk in chunks if chunk.page_start == case.page
+        and (not section or normalize_section(chunk.section) == section)
+    ]
+    if not candidates:
+        return None, ["no indexed full_text for the declared page and normalized_section"]
+    occurrences = sum(chunk.chunk_text.count(quote) for chunk in candidates)
+    if not occurrences:
+        return None, ["evidence_excerpt is absent from the declared PDF page/section or crosses chunks"]
+    if occurrences > 1:
+        return None, ["ambiguous evidence_excerpt: multiple matching locations in indexed page/section"]
+    chunk = next(item for item in candidates if quote in item.chunk_text)
+    neighbours = {item.chunk_index for item in candidates if item.section == chunk.section}
+    window = sentence_window(
+        chunk.chunk_text, has_previous=chunk.chunk_index - 1 in neighbours,
+        has_next=chunk.chunk_index + 1 in neighbours,
+    )
+    span = complete_quote_span(quote, chunk.chunk_text, *window)
+    if span is None:
+        return None, ["incomplete evidence_excerpt: cannot verify the full statement and its conditions"]
+    start, end = span
+    match = {
+        "page": chunk.page_start, "normalized_section": normalize_section(chunk.section),
+        "chunk_index": chunk.chunk_index, "chunk_hash": chunk.chunk_hash,
+        "start": start, "end": end,
+        "evidence_excerpt_hash": evidence_excerpt_checksum(chunk.chunk_text[start:end]),
+    }
+    errors = []
+    if case.evidence_excerpt_hash and case.evidence_excerpt_hash != match["evidence_excerpt_hash"]:
+        errors.append("case evidence_excerpt_hash does not match fixed PDF")
+    for anchor in case.acceptable_source_anchors:
+        for field in ("page", "normalized_section", "chunk_hash", "evidence_excerpt_hash"):
+            supplied = getattr(anchor, field)
+            if supplied and supplied != match[field]:
+                errors.append(f"source anchor {field} does not match fixed PDF")
+    return match, errors
+
+
+def _fixed_source(
+    case: RealPaperEvaluationCase, resource: dict[str, Any], path: Path,
+) -> tuple[str, list[PaperChunkRecord]]:
+    payload = path.read_bytes()
+    if hashlib.sha256(payload).hexdigest() != case.source_hash:
+        raise ValueError("source_hash does not match fixed local PDF")
+    extracted = parse_pdf_bytes(payload, pdf_url=case.source_url, source="user_uploaded_pdf")
+    if not extracted.is_extracted:
+        raise ValueError(f"fixed local PDF is not verified full_text: {extracted.error}")
+    if extracted.page_count != case.source_page_count:
+        raise ValueError("source_page_count does not match fixed local PDF")
+    chunks = build_paper_chunks(
+        project_id=case.project_id, paper_id=case.paper_id, text=extracted.text,
+        source="pdf.full_text", source_origin="user_uploaded_pdf",
+        evidence_level="full_text", evidence_verified=True, title=case.title,
+        parser_version="pypdf.v1", doi=resource.get("doi", ""),
+        arxiv_id=resource.get("arxiv_id", ""), openalex_id=resource.get("openalex_id", ""),
+        canonical_work_id="", now="",
+    )
+    if not chunks or any(c.page_start is None or c.section in {"", "unknown"} for c in chunks):
+        raise ValueError("fixed local PDF has missing or unlocatable full_text blocks")
+    return extracted.text, chunks
+
+
 def validate_development_sources(
     dataset: RealPaperDataset,
     resources_path: Path | None,
 ) -> tuple[RealPaperDataset, dict[str, Any]]:
-    """Validate development labels against fixed local PDFs.
-
-    This is deliberately offline and deterministic.  It can promote generated
-    cases to validated, but it never changes expert-review fields.
-    """
-
+    """Revalidate every active case, including prefilled hashes, without touching reviewer fields."""
     if dataset.evaluation_tier != "development_benchmark":
-        return dataset, {
-            "status": "not_applicable",
-            "validated_count": 0,
-            "case_results": [],
-        }
-    if resources_path is None or not resources_path.is_file():
-        return dataset, {
-            "status": "blocked_missing_resources",
-            "validated_count": len(evaluation_cases(dataset)),
-            "case_results": [
-                {
-                    "case_id": case.case_id,
-                    "status": case.development_status,
-                    "errors": ["fixed local resource manifest is missing"],
-                }
-                for case in dataset.cases
-                if case.development_status != "disabled"
-            ],
-        }
-
-    manifest, resources = _load_validation_resource_manifest(resources_path)
+        return dataset, {"status": "not_applicable", "validated_count": 0, "case_results": []}
+    missing_manifest = resources_path is None or not resources_path.is_file()
+    manifest, resources = ({}, {}) if missing_manifest else _load_validation_resource_manifest(resources_path)
     cache_root = str(manifest.get("cache_root") or "")
     updated_cases: list[RealPaperEvaluationCase] = []
     case_results: list[dict[str, Any]] = []
+    sources: dict[str, tuple[str, list[PaperChunkRecord]]] = {}
+    missing_resource = missing_manifest
     for case in dataset.cases:
         if case.development_status == "disabled":
             updated_cases.append(case)
-            case_results.append(
-                {"case_id": case.case_id, "status": "disabled", "errors": []}
-            )
+            case_results.append({"case_id": case.case_id, "status": "disabled", "errors": []})
             continue
-        errors: list[str] = []
+
         resource = resources.get(case.paper_id)
-        resource_file_present = False
-        page_text = ""
         document_text = ""
+        match = None
+        errors: list[str] = []
+        available = False
         if resource is None:
-            errors.append("fixed local PDF resource is missing")
+            errors.append("fixed local resource manifest is missing" if missing_manifest
+                          else "fixed local PDF resource is missing")
         else:
             errors.extend(_resource_identity_errors(case, resource))
-            pdf_path = _resolve_validation_resource_path(
-                resource,
-                resources_path,
-                cache_root,
-            )
-            if not pdf_path.is_file():
+            path = _resolve_validation_resource_path(resource, resources_path, cache_root)
+            available = path.is_file()
+            if not available:
                 errors.append("fixed local PDF file is missing")
-            else:
-                resource_file_present = True
-                payload = pdf_path.read_bytes()
-                actual_hash = hashlib.sha256(payload).hexdigest()
-                if actual_hash != case.source_hash:
-                    errors.append("source_hash does not match fixed local PDF")
-                try:
-                    from pypdf import PdfReader
-
-                    reader = PdfReader(pdf_path, strict=False)
-                    extracted_pages = [page.extract_text() or "" for page in reader.pages]
-                    document_text = "\n".join(extracted_pages)
-                    if len(reader.pages) != case.source_page_count:
-                        errors.append("source_page_count does not match fixed local PDF")
-                    elif case.page is None or case.page > len(reader.pages):
-                        errors.append("evidence page does not exist in fixed local PDF")
-                    else:
-                        page_text = extracted_pages[case.page - 1]
-                except Exception as error:
-                    errors.append(f"fixed local PDF cannot be parsed: {type(error).__name__}")
-
-        errors.extend(_development_label_errors(case, page_text, document_text))
+        if not available:
+            missing_resource = True
+        elif not errors:
+            try:
+                if case.paper_id not in sources:
+                    sources[case.paper_id] = _fixed_source(case, resource, path)
+                document_text, chunks = sources[case.paper_id]
+                if case.answerable:
+                    match, anchor_errors = _locate_development_excerpt(case, chunks)
+                    errors.extend(anchor_errors)
+            except (OSError, ValueError) as error:
+                errors.append(str(error))
+            if document_text:
+                errors.extend(_development_label_errors(case, document_text))
+        payload = case.model_dump(mode="json")
         if errors:
-            next_status: DevelopmentStatus = (
-                "invalid" if resource_file_present else "generated"
+            payload.update(
+                development_status="invalid" if available else "generated",
+                validation_errors=list(dict.fromkeys(errors)),
             )
-            payload = {
-                **case.model_dump(mode="json"),
-                "development_status": next_status,
-                "validation_errors": list(dict.fromkeys(errors)),
-            }
         else:
-            excerpt_hash = evidence_excerpt_checksum(case.evidence_excerpt)
-            anchors = [anchor.model_dump(mode="json") for anchor in case.acceptable_source_anchors]
-            if case.answerable:
-                matching = next(
-                    (
-                        anchor
-                        for anchor in anchors
-                        if anchor["paper_id"] == case.paper_id
-                        and anchor["paper_version"] == case.paper_version
-                        and anchor["source_hash"] == case.source_hash
-                        and anchor["page"] == case.page
-                    ),
-                    None,
-                )
-                if matching is None:
-                    matching = {
-                        "paper_id": case.paper_id,
-                        "paper_version": case.paper_version,
-                        "source_hash": case.source_hash,
-                        "page": case.page,
-                        "normalized_section": case.normalized_section,
-                        "chunk_hash": "",
-                        "evidence_excerpt_hash": excerpt_hash,
-                        "status": "verified",
-                    }
-                    anchors.append(matching)
-                else:
-                    matching["evidence_excerpt_hash"] = excerpt_hash
-                    matching["status"] = "verified"
-            payload = {
-                **case.model_dump(mode="json"),
-                "development_status": (
-                    "maintainer_verified"
-                    if case.development_status == "maintainer_verified"
-                    else "validated"
-                ),
-                "evidence_excerpt_hash": excerpt_hash,
-                "acceptable_source_anchors": anchors,
-                "validation_errors": [],
-            }
+            if match:
+                payload["evidence_excerpt_hash"] = match["evidence_excerpt_hash"]
+                payload["acceptable_source_anchors"] = [{
+                    "paper_id": case.paper_id, "paper_version": case.paper_version,
+                    "source_hash": case.source_hash, "status": "verified",
+                    **{key: match[key] for key in ("page", "normalized_section", "chunk_hash", "evidence_excerpt_hash")},
+                }]
+            payload.update(
+                development_status="maintainer_verified" if case.development_status == "maintainer_verified" else "validated",
+                validation_errors=[],
+            )
         updated = RealPaperEvaluationCase.model_validate(payload)
         updated_cases.append(updated)
-        case_results.append(
-            {
-                "case_id": case.case_id,
-                "status": updated.development_status,
-                "errors": updated.validation_errors,
-            }
-        )
+        case_results.append({
+            "case_id": case.case_id, "status": updated.development_status,
+            "errors": updated.validation_errors, "source_match": match,
+        })
 
-    updated_dataset = RealPaperDataset.model_validate(
-        {
-            **dataset.model_dump(mode="json"),
-            "schema_version": REAL_PAPER_DATASET_SCHEMA_VERSION,
-            "cases": [case.model_dump(mode="json") for case in updated_cases],
-        }
-    )
+    updated_dataset = dataset.model_copy(update={
+        "schema_version": REAL_PAPER_DATASET_SCHEMA_VERSION, "cases": updated_cases,
+    })
     validated_count = len(evaluation_cases(updated_dataset))
-    resource_blocked = validated_count == 0 and any(
-        any(
-            marker in error
-            for marker in (
-                "fixed local PDF resource is missing",
-                "fixed local PDF file is missing",
-            )
-        )
-        for result in case_results
-        for error in result["errors"]
-    )
+    candidates = sum(case.development_status != "disabled" for case in dataset.cases)
     return updated_dataset, {
         "status": (
-            "complete"
-            if validated_count
-            else "blocked_missing_resources"
-            if resource_blocked
+            "complete" if validated_count and validated_count == candidates
+            else "partial" if validated_count
+            else "blocked_missing_resources" if missing_resource
             else "no_validated_cases"
         ),
         "validated_count": validated_count,
@@ -1588,29 +1561,106 @@ def _resolve_validation_resource_path(
     return candidate
 
 
+_NON_REPORT = re.compile(
+    r"\b(?:(?:does|do|did)\s+not\s+(?:report|provide|measure)|"
+    r"(?:is|are|was|were)\s+not\s+(?:reported|provided|measured)|"
+    r"not (?:reported|measured)|unreported)\b|未(?:报告|提供|测量)|没有(?:报告|提供|测量)", re.I,
+)
+
+
+def _refusal_label_errors(case: RealPaperEvaluationCase, document_text: str) -> list[str]:
+    """Probe hits can disqualify a case. Probe misses never certify a negative."""
+    errors = []
+    if case.direct_support_found or case.acceptable_citations or case.acceptable_source_anchors:
+        errors.append("refusal case contains annotated direct support evidence")
+    if not any(term.strip() for term in case.refusal_probe_terms):
+        errors.append("refusal case has no deterministic refusal_probe_terms")
+    normalized = _norm(document_text)
+    for term in case.refusal_probe_terms:
+        if _norm(term) and _norm(term) in normalized:
+            errors.append(f"refusal probe found direct support text: {term}")
+
+    focus = QuestionFocus.parse(case.question)
+    scope = {*focus.metrics, *focus.conditions, *focus.entities, *facts.reference_terms(case.question)}
+    explicit = False
+    blocks = parse_located_text_blocks(document_text)
+    if {b.page for b in blocks} != set(range(1, case.source_page_count + 1)):
+        errors.append("refusal evidence incomplete: not all pages have locatable text")
+    for block in blocks:
+        for sentence in evidence_sentences(block.text):
+            for clause in facts.fact_clauses(sentence):
+                if not scope or not all(_contains_term(clause, term) for term in scope):
+                    continue
+                if (_NON_REPORT.search(clause) and not facts.measurements(clause)
+                        and not re.search(r"\b(?:and|only|except|unless)\b|仅|除了", clause)):
+                    if block.page == case.page and normalize_section(block.section) == case.normalized_section:
+                        explicit = True
+                else:
+                    errors.append("refusal conflicts with possible evidence in the same question scope")
+    if not explicit or not focus.metrics:
+        errors.append("refusal not established: no explicit in-scope non-reporting statement")
+    return errors
+
+
+def _source_wording(text: str) -> str:
+    """Normalize notation only; don't let aliases or tolerance rewrite the source."""
+    words = facts.clean(normalize_inline_text(text)).rstrip(".。")
+    words = re.sub(
+        r"(?<=\d)\s*(percentage points?|percent(?:age)?|%|pp|milliseconds?|seconds?|msecs?|secs?|ms|s|毫秒|秒|个百分点|分贝|db)(?![a-z])",
+        lambda match: " " + facts.unit_name(match[1]), words,
+    )
+    return words
+
+
+def _source_supports_gold(case: RealPaperEvaluationCase, scope: set[str]) -> bool:
+    """Accept literal statements, or a scalar with its context supplied by the question."""
+    quote = case.evidence_excerpt
+    gold = case.gold_claim
+    if _source_wording(gold) == _source_wording(quote):
+        return True
+    if case.answer_expectation.comparator not in {"numeric", "numeric_with_unit"}:
+        return False
+    if not re.fullmatch(r"[-+]?(?:\d+(?:\.\d+)?|\.\d+)\s*[%a-z\u3400-\u9fff ]*\.?", facts.clean(gold)):
+        return False
+    measurements = facts.measurements(gold)
+    return bool(
+        scope and facts.reference_terms(quote) <= scope
+        and not facts.relations(quote) and not _has_negation(quote)
+        and len(measurements) == 1 and measurements == facts.measurements(quote)
+    )
+
+
 def _development_label_errors(
     case: RealPaperEvaluationCase,
-    page_text: str,
     document_text: str,
 ) -> list[str]:
     errors: list[str] = []
     if not expected_answer_matches_gold(case):
         errors.append("answer_expectation does not match gold_claim under its comparator")
-    normalized_page = _norm(page_text)
-    if case.answerable:
-        if not case.evidence_excerpt.strip():
-            errors.append("answerable case has no evidence_excerpt")
-        elif _norm(case.evidence_excerpt) not in normalized_page:
-            errors.append("evidence_excerpt is absent from the declared PDF page")
-    else:
-        if case.direct_support_found or case.acceptable_citations or case.acceptable_source_anchors:
-            errors.append("refusal case contains annotated direct support evidence")
-        if not case.refusal_probe_terms:
-            errors.append("refusal case has no deterministic refusal_probe_terms")
-        normalized_document = _norm(document_text)
-        for term in case.refusal_probe_terms:
-            if _norm(term) and _norm(term) in normalized_document:
-                errors.append(f"refusal probe found direct support text: {term}")
+    if not case.answerable:
+        return errors + _refusal_label_errors(case, document_text)
+
+    if case.expected_answer and not answer_matches_expected(case, case.expected_answer):
+        errors.append("expected_answer disagrees with answer_expectation")
+    # The gold text, the typed expectation and the actual source must agree
+    # independently. Unverified paraphrases stay out of the automatic tier.
+    excerpt = case.evidence_excerpt
+    expectation = case.answer_expectation
+    if expectation.comparator in {"normalized_text", "exact", "categorical"}:
+        canonical = str(expectation.expected_value)
+        if (_has_negation(canonical) != _has_negation(excerpt)
+                or facts.measurements(canonical) != facts.measurements(excerpt)
+                or facts.relations(canonical) != facts.relations(excerpt)
+                or not facts.reference_terms(canonical) <= facts.reference_terms(excerpt)):
+            errors.append("an accepted alias cannot override contradictory evidence_excerpt facts")
+    focus = QuestionFocus.parse(case.question)
+    scope = {*focus.metrics, *focus.conditions, *focus.entities, *facts.reference_terms(case.question)}
+    if not all(_contains_term(excerpt, term) for term in scope):
+        errors.append("evidence_excerpt does not cover the question subject, metric or conditions")
+    if not _source_supports_gold(case, scope):
+        errors.append("evidence_excerpt does not establish gold_claim wording, relation, conditions or value")
+    if not answer_matches_expected(case, excerpt):
+        errors.append("evidence_excerpt does not support answer_expectation")
     return errors
 
 

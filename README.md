@@ -189,6 +189,8 @@ Memory 的 `query_coverage` 区分记忆篇数、原文片段数、检索词覆�
 
 `npm run eval:rag` 保留固定的 135-case 构造型 regression contract（105 个可回答问题、30 个应拒答问题）。该数据只检查检索、citation、拒答、矛盾和证据等级代码回归；即使指标为 `1.0`，也不代表真实论文问答准确率、科研结论真实或专家 gold 表现。
 
+读 v4 离线报告时，先看来源校验（通过数 / 候选数），再看 `execution_coverage`（已执行 / 已验证）。`scoring_status=complete` 只表示评分过程完成。`final_answer_correct` 以实际执行的输出为分母，检查整份回答和引用绑定；没有可评分输出时为 `null`。例如[阶段 04 合成 PDF 验收](docs/phase-04-evaluation.md)中，2/2 已执行，但整份答案只有 1/2 通过。
+
 离线报告将以下证据层级完全分栏：
 
 - `constructed_fixture`：固定构造回归数据。

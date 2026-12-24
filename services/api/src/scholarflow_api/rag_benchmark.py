@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from scholarflow_api.real_paper_evaluation import (
     load_real_paper_predictions,
 )
 from scholarflow_api.real_paper_dataset import (
+    RealPaperDataset,
     coverage_report as real_paper_coverage_report,
     evaluation_cases as real_paper_evaluation_cases,
     validate_development_sources,
@@ -26,7 +28,7 @@ from scholarflow_api.real_paper_dataset import (
 
 BENCHMARK_VERSION = "evidence_hybrid_rag.v1"
 PROJECT_ID = "rag-offline-eval"
-REPORT_SCHEMA_VERSION = "scholarflow_rag_evaluation.v3"
+REPORT_SCHEMA_VERSION = "scholarflow_rag_evaluation.v4"
 CONSTRUCTED_FIXTURE_DISCLAIMER = (
     "固定 135-case 构造数据只用于回归检索、引用、拒答、矛盾和证据等级代码；"
     "其指标不得描述为真实论文、真实科研结论或专家标注准确率。"
@@ -398,20 +400,16 @@ def run_benchmark(connection) -> dict[str, Any]:
             }
         )
 
-    metrics = {
-        "recall_at_5": _ratio(recall_hits, len(answerable)),
-        "mrr": _ratio(reciprocal_rank, len(answerable)),
-        "citation_precision": _ratio(citation_correct, citation_total),
-        "citation_locatability": _ratio(locatable, citation_total),
-        "contradiction_escape_rate": _ratio(contradiction_escapes, contradiction_checks),
-        "refusal_precision": _ratio(true_refusals, predicted_refusals),
-        "refusal_recall": _ratio(true_refusals, len(refusal)),
-        "full_text_false_positive_rate": _ratio(false_full_text, full_text_hits),
-        "per_paper_diversity": (
-            round(sum(diversity_values) / len(diversity_values), 6)
-            if diversity_values
-            else 0.0
-        ),
+    ratios = {
+        "recall_at_5": (recall_hits, len(answerable)),
+        "mrr": (reciprocal_rank, len(answerable)),
+        "citation_precision": (citation_correct, citation_total),
+        "citation_locatability": (locatable, citation_total),
+        "contradiction_escape_rate": (contradiction_escapes, contradiction_checks),
+        "refusal_precision": (true_refusals, predicted_refusals),
+        "refusal_recall": (true_refusals, len(refusal)),
+        "full_text_false_positive_rate": (false_full_text, full_text_hits),
+        "per_paper_diversity": (sum(diversity_values), len(diversity_values)),
     }
     return {
         "benchmark_version": BENCHMARK_VERSION,
@@ -419,7 +417,8 @@ def run_benchmark(connection) -> dict[str, Any]:
         "answerable_count": len(answerable),
         "refusal_count": len(refusal),
         "direction_count": len({case.direction for case in cases}),
-        "metrics": metrics,
+        "metrics": {key: _ratio(*ratio) for key, ratio in ratios.items()},
+        "metric_denominators": {key: ratio[1] for key, ratio in ratios.items()},
         "counts": {
             "recall_hits": recall_hits,
             "citation_correct": citation_correct,
@@ -436,8 +435,137 @@ def run_benchmark(connection) -> dict[str, Any]:
     }
 
 
-def _ratio(numerator: float, denominator: int) -> float:
-    return round(float(numerator) / denominator, 6) if denominator else 0.0
+def _ratio(numerator: float, denominator: int) -> float | None:
+    return round(float(numerator) / denominator, 6) if denominator else None
+
+
+EXECUTION_FIELDS = (
+    "candidate_count", "validated_count", "attempted_count", "executed_count",
+    "valid_answer_count", "refusal_count", "invalid_count", "missing_count",
+    "blocked_count", "failed_count",
+)
+
+
+def _development_result(
+    dataset: RealPaperDataset,
+    predictions_path: Path | None,
+    resources_available: bool,
+    validation: dict[str, Any] | None,
+) -> dict[str, Any]:
+    coverage = real_paper_coverage_report(dataset)
+    statuses = coverage["by_development_status"]
+    candidates = len(dataset.cases) - statuses.get("disabled", 0)
+    source_status = (validation or {}).get("status")
+    source_missing = not resources_available or source_status == "blocked_missing_resources"
+    validated = coverage["validated_count"]
+    source_error = ""
+    if source_status == "blocked_invalid_resources":
+        source_error = validation.get("reason") or "固定来源校验失败。"
+    elif source_status == "no_validated_cases":
+        validated = 0
+    elif validation is not None and not source_missing:
+        # A previous run's validated flags cannot override a fresh validation failure.
+        if validation.get("validated_count", validated) != validated:
+            source_error = "来源校验数量与开发集不一致。"
+        if "case_results" in validation:
+            verified = {
+                row["case_id"] for row in validation["case_results"]
+                if row.get("status") in {"validated", "maintainer_verified"} and not row.get("errors")
+            }
+            if verified != {case.case_id for case in real_paper_evaluation_cases(dataset)}:
+                source_error = "来源校验记录与开发集的案例不一致。"
+    if source_missing or source_error:
+        validated = 0
+    report = {
+        **dict.fromkeys(EXECUTION_FIELDS, 0),
+        "dataset_id": dataset.dataset_id,
+        "case_count": len(dataset.cases),
+        "candidate_count": candidates,
+        "validated_count": validated,
+        "excluded_case_count": len(dataset.cases) - validated,
+        "minimum_target": coverage["minimum_target"],
+        "gap_to_minimum": max(0, coverage["minimum_target"] - validated),
+        "excluded_status_counts": {
+            key: value for key, value in statuses.items()
+            if key not in {"validated", "maintainer_verified"}
+        },
+        "source_validation": validation,
+        "scoring_status": "not_run",
+        "missing_count": validated,
+        "validation_coverage": _ratio(validated, candidates),
+        "execution_coverage": _ratio(0, validated),
+        "metrics": None,
+        "metric_denominators": {},
+    }
+    if source_missing:
+        return {
+            **report,
+            "status": "blocked_missing_resources",
+            "reason": "缺少固定本地 PDF 资源；development benchmark 不会回退到 fixture。",
+        }
+    if source_error:
+        return {**report, "status": "blocked_invalid_resources", "reason": source_error}
+    if predictions_path is None or not predictions_path.is_file():
+        if not validated:
+            return {**report, "status": "blocked_no_validated_cases", "reason": "没有通过来源和标签校验的案例。"}
+        return {**report, "status": "blocked_missing_predictions", "reason": "未找到 offline_system_run 预测文件。"}
+
+    try:
+        predictions = load_real_paper_predictions(predictions_path)
+        report["prediction_source"] = predictions.prediction_source
+        if predictions.prediction_source != "offline_system_run":
+            return {
+                **report, "status": "blocked_invalid_predictions",
+                "reason": "开发评测只接受 offline_system_run predictions。",
+            }
+        if not validated:
+            return {**report, "status": "blocked_no_validated_cases", "reason": "没有通过来源和标签校验的案例。"}
+        score = evaluate_real_paper_predictions(dataset, predictions)
+    except (OSError, ValueError) as error:
+        return {
+            **report, "status": "blocked_invalid_predictions",
+            "reason": f"无法读取或匹配预测集：{type(error).__name__}: {str(error).splitlines()[0]}",
+        }
+
+    # Keep the source-validation ledger even when a subset reaches scoring.
+    # Blocked/error rows may carry refused=True for legacy compatibility;
+    # only the evaluator can tell real abstentions from skipped executions.
+    counts = score["counts"]
+    executed = counts["executed_predictions"]
+    failed = counts["error_predictions"]
+    missing = counts["missing_predictions"]
+    if not executed:
+        scoring_status = "not_run"
+        if failed:
+            status, reason = "failed", "执行失败，无可评分输出。"
+        elif missing == validated:
+            status, reason = "blocked_missing_predictions", "所有已校验案例均缺少预测。"
+        else:
+            status, reason = "blocked", "预测受阻，无可评分输出。"
+        score["metrics"] = None
+        score["metric_denominators"] = {}
+        score["groups"] = {}
+    else:
+        scoring_status = "complete" if executed == validated else "partial"
+        status = "complete" if executed == candidates and not counts["invalid_predictions"] else "partial"
+        reason = "" if status == "complete" else "部分候选未通过校验、输出无效或执行不完整。"
+    return {
+        **report,
+        **score,
+        "case_count": len(dataset.cases),
+        "status": status,
+        "reason": reason,
+        "scoring_status": scoring_status,
+        "attempted_count": validated - missing,
+        "executed_count": executed,
+        "valid_answer_count": counts["predicted_answers"],
+        "refusal_count": counts["predicted_refusals"],
+        "invalid_count": counts["invalid_predictions"],
+        "missing_count": missing,
+        "blocked_count": counts["blocked_predictions"],
+        "failed_count": failed,
+        "execution_coverage": _ratio(executed, validated),
+    }
 
 
 def build_evaluation_report(
@@ -469,8 +597,8 @@ def build_evaluation_report(
             real_dataset_path,
             allow_unreviewed=True,
         )
-        coverage = real_paper_coverage_report(dataset)
         if dataset.evaluation_tier == "real_paper_unreviewed":
+            coverage = real_paper_coverage_report(dataset)
             development.update(
                 {
                     "status": "legacy_compatibility",
@@ -494,66 +622,11 @@ def build_evaluation_report(
                 }
             )
         else:
-            development.update(
-                {
-                    "dataset_id": dataset.dataset_id,
-                    "case_count": len(dataset.cases),
-                    "validated_count": coverage["validated_count"],
-                    "minimum_target": coverage["minimum_target"],
-                    "gap_to_minimum": coverage["gap_to_minimum"],
-                    "excluded_status_counts": {
-                        key: value
-                        for key, value in coverage["by_development_status"].items()
-                        if key not in {"validated", "maintainer_verified"}
-                    },
-                }
-            )
-            if development_validation is not None:
-                development["source_validation"] = development_validation
-            if not real_resources_available:
-                development.update(
-                    {
-                        "status": "blocked_missing_resources",
-                        "reason": (
-                            "缺少固定本地 PDF 资源；development benchmark 不会回退到 fixture。"
-                        ),
-                    }
-                )
-            elif real_predictions_path is None:
-                validation_status = str(
-                    (development_validation or {}).get("status") or ""
-                )
-                if validation_status == "blocked_missing_resources":
-                    status = "blocked_missing_resources"
-                    reason = "缺少固定本地 PDF 资源；development benchmark 不会回退到 fixture。"
-                elif coverage["validated_count"] == 0:
-                    status = "blocked_no_validated_cases"
-                    reason = "固定来源校验后没有 validated development cases。"
-                else:
-                    status = "blocked_missing_predictions"
-                    reason = "尚未生成 offline_system_run predictions。"
-                development.update({"status": status, "reason": reason})
-            else:
-                predictions = load_real_paper_predictions(real_predictions_path)
-                if predictions.prediction_source != "offline_system_run":
-                    development.update(
-                        {
-                            "status": "blocked_invalid_predictions",
-                            "prediction_source": predictions.prediction_source,
-                            "reason": "开发评测只接受 offline_system_run predictions。",
-                        }
-                    )
-                elif coverage["validated_count"] == 0:
-                    development.update(
-                        {
-                            "status": "blocked_no_validated_cases",
-                            "prediction_source": predictions.prediction_source,
-                            "reason": "没有 validated development cases 可计入指标。",
-                        }
-                    )
-                else:
-                    development = evaluate_real_paper_predictions(dataset, predictions)
-                    development["status"] = "complete"
+            if development_validation is None and not real_resources_available:
+                _, development_validation = validate_development_sources(dataset, None)
+            development.update(_development_result(
+                dataset, real_predictions_path, real_resources_available, development_validation,
+            ))
 
     if expert_dataset_path is not None and expert_dataset_path.is_file():
         expert_dataset = load_real_paper_dataset(
@@ -579,6 +652,7 @@ def build_evaluation_report(
                 "status": "complete",
                 "interpretation": CONSTRUCTED_FIXTURE_DISCLAIMER,
                 "metrics": constructed_result["metrics"],
+                "metric_denominators": constructed_result.get("metric_denominators", {}),
                 "result": constructed_result,
             },
             "development_benchmark": development,
@@ -597,10 +671,55 @@ def build_evaluation_report(
     }
 
 
+def _metric_table(section: dict[str, Any]) -> list[str]:
+    if not section.get("metrics"):
+        return []
+    denominators = section.get("metric_denominators", {})
+    return [
+        "",
+        "| Metric | Value | Denominator |",
+        "| --- | ---: | ---: |",
+        *(
+            f"| `{key}` | {json.dumps(value)} | {denominators.get(key, '—')} |"
+            for key, value in section["metrics"].items()
+        ),
+    ]
+
+
+def _development_details(section: dict[str, Any]) -> list[str]:
+    lines = [
+        "",
+        f"评分过程 `scoring_status`: `{section['scoring_status']}`。完成评分不表示回答正确。",
+        "",
+        "| Count | Cases |",
+        "| --- | ---: |",
+        *(f"| `{field}` | {section[field]} |" for field in EXECUTION_FIELDS),
+        "",
+        "候选不含 disabled。已验证 = 缺失 + 受阻 + 失败 + 已执行；已执行 = 有效回答 + 拒答 + 无效输出。",
+        "有效回答指非空、可评估的回答，不代表其事实或引文正确。无适用分母时指标为 null。",
+        "",
+    ]
+    for key, numerator, denominator in (
+        ("validation_coverage", "validated_count", "candidate_count"),
+        ("execution_coverage", "executed_count", "validated_count"),
+    ):
+        lines.append(
+            f"- `{key}`: {json.dumps(section[key])} ({section[numerator]}/{section[denominator]})"
+        )
+    validation = section.get("source_validation") or {}
+    if validation:
+        lines.extend(["", f"来源校验 `source_validation`: `{validation.get('status')}`", ""])
+    for stage, rows in (("来源", validation.get("case_results", [])), ("评分", section.get("cases", []))):
+        for row in rows:
+            if row.get("errors"):
+                details = "; ".join(str(error) for error in row["errors"])
+                lines.append(f"- {stage} `{row['case_id']}`: {details}")
+    return lines
+
+
 def render_evaluation_markdown(report: dict[str, Any]) -> str:
     sections = report["sections"]
     constructed = sections["constructed_fixture"]
-    constructed_result = constructed["result"]
     lines = [
         "# ScholarFlow RAG Evaluation Report",
         "",
@@ -609,15 +728,11 @@ def render_evaluation_markdown(report: dict[str, Any]) -> str:
         "",
         "## constructed_fixture",
         "",
-        f"Status: `{constructed['status']}`; cases: {constructed_result['case_count']}",
+        f"Status: `{constructed['status']}`; cases: {constructed['result']['case_count']}",
         "",
         "> " + constructed["interpretation"],
-        "",
-        "| Metric | Value |",
-        "| --- | ---: |",
+        *_metric_table(constructed),
     ]
-    for key, value in constructed_result["metrics"].items():
-        lines.append(f"| `{key}` | {value} |")
 
     for section_name in (
         "development_benchmark",
@@ -625,35 +740,15 @@ def render_evaluation_markdown(report: dict[str, Any]) -> str:
         "live_external_smoke",
     ):
         section = sections[section_name]
-        lines.extend(
-            [
-                "",
-                f"## {section_name}",
-                "",
-                f"Status: `{section.get('status', 'unknown')}`",
-                "",
-                str(section.get("interpretation") or section.get("reason") or ""),
-            ]
-        )
-        metrics = section.get("metrics")
-        if isinstance(metrics, dict):
-            lines.extend(["", "| Metric | Value |", "| --- | ---: |"])
-            for key, value in metrics.items():
-                lines.append(f"| `{key}` | {value} |")
-        if section_name == "development_benchmark" and section.get("status") == "complete":
-            lines.extend(
-                [
-                    "",
-                    "> 开发指标来自确定性校验案例，只用于系统回归；不代表科研事实准确率。",
-                ]
-            )
+        lines.extend(["", f"## {section_name}", "", f"Status: `{section.get('status', 'unknown')}`"])
+        for key in ("interpretation", "reason"):
+            if section.get(key):
+                lines.extend(["", str(section[key])])
+        if section_name == "development_benchmark" and "scoring_status" in section:
+            lines.extend(_development_details(section))
+        lines.extend(_metric_table(section))
         if section_name == "live_external_smoke":
-            lines.extend(
-                [
-                    "",
-                    "Live external smoke 未使用 fixture 替代；网络失败应在独立报告中保持 partial/blocked。",
-                ]
-            )
+            lines.extend(["", "Live external smoke 未使用 fixture 替代；网络失败应在独立报告中保持 partial/blocked。"])
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -670,6 +765,17 @@ def write_evaluation_report(report: dict[str, Any], output_dir: Path) -> dict[st
     )
     markdown_path.write_text(render_evaluation_markdown(report), encoding="utf-8")
     return {"json": json_path, "markdown": markdown_path}
+
+
+def _new_report_directory(requested: Path) -> Path:
+    """Never mix a second validation, case database or report into a previous run."""
+    directory = requested.resolve()
+    if not str(directory).startswith("/private/tmp/"):
+        raise ValueError("RAG evaluation reports must be written under /private/tmp")
+    directory.mkdir(parents=True, exist_ok=True)
+    if any(directory.iterdir()):
+        return Path(tempfile.mkdtemp(prefix="run-", dir=directory))
+    return directory
 
 
 def main() -> None:
@@ -723,15 +829,21 @@ def main() -> None:
     parser.add_argument("--report-dir", type=Path)
     args = parser.parse_args()
     db_path = Path(os.environ.get("SCHOLARFLOW_DB_PATH", ""))
-    if not db_path.is_absolute() or not str(db_path).startswith("/private/tmp/"):
+    if not db_path.is_absolute() or not str(db_path.resolve()).startswith("/private/tmp/"):
         raise SystemExit("SCHOLARFLOW_DB_PATH must be an unused path under /private/tmp.")
-    if db_path.exists():
+    if db_path.exists() or db_path.is_symlink():
         raise SystemExit(f"Refusing to overwrite existing benchmark database: {db_path}")
+    for output in (args.output, args.real_prediction_output):
+        if output and (
+            not str(output.resolve()).startswith("/private/tmp/")
+            or output.exists() or output.is_symlink() or output.resolve() == db_path.resolve()
+        ):
+            raise SystemExit("Explicit output paths must be unused files under /private/tmp.")
+    report_dir = _new_report_directory(args.report_dir or db_path.parent / f"{db_path.stem}-reports")
     init_db()
     with get_connection() as connection:
         seed_benchmark(connection)
         result = run_benchmark(connection)
-    report_dir = args.report_dir or db_path.parent / f"{db_path.stem}-reports"
     real_predictions_path = args.real_predictions
     dataset_for_prediction = load_real_paper_dataset(
         args.real_dataset,
@@ -739,21 +851,32 @@ def main() -> None:
     )
     evaluation_dataset_path = args.real_dataset
     development_validation: dict[str, Any] | None = None
-    if (
-        dataset_for_prediction.evaluation_tier == "development_benchmark"
-        and args.real_resources is not None
-        and args.real_resources.is_file()
-    ):
-        dataset_for_prediction, development_validation = validate_development_sources(
-            dataset_for_prediction,
-            args.real_resources,
-        )
-        evaluation_dataset_path = report_dir / "validated-development-dataset.json"
-        write_real_paper_dataset(dataset_for_prediction, evaluation_dataset_path)
+    resources_available = args.real_resources is not None and args.real_resources.is_file()
+    if dataset_for_prediction.evaluation_tier == "development_benchmark":
+        try:
+            dataset_for_prediction, development_validation = validate_development_sources(
+                dataset_for_prediction,
+                args.real_resources,
+            )
+            if resources_available:
+                # The prediction runner also requires a strictly typed resource manifest.
+                from scholarflow_api.real_paper_prediction_runner import load_resource_manifest
+
+                load_resource_manifest(args.real_resources)
+        except (OSError, ValueError) as error:
+            development_validation = {
+                "status": "blocked_invalid_resources",
+                "reason": f"固定来源校验失败：{type(error).__name__}: {str(error).splitlines()[0]}",
+                "validated_count": 0,
+            }
+        else:
+            if resources_available:
+                evaluation_dataset_path = report_dir / "validated-development-dataset.json"
+                write_real_paper_dataset(dataset_for_prediction, evaluation_dataset_path)
     if (
         real_predictions_path is None
-        and args.real_resources is not None
-        and args.real_resources.is_file()
+        and resources_available
+        and (development_validation or {}).get("status") != "blocked_invalid_resources"
         and real_paper_evaluation_cases(dataset_for_prediction)
     ):
         from scholarflow_api.real_paper_prediction_runner import (
@@ -775,9 +898,7 @@ def main() -> None:
         result,
         real_dataset_path=evaluation_dataset_path,
         real_predictions_path=real_predictions_path,
-        real_resources_available=bool(
-            args.real_resources is not None and args.real_resources.is_file()
-        ),
+        real_resources_available=resources_available,
         expert_dataset_path=args.expert_dataset,
         development_validation=development_validation,
     )
@@ -797,6 +918,7 @@ def main() -> None:
                 "refusal_count": result["refusal_count"],
                 "direction_count": result["direction_count"],
                 "metrics": result["metrics"],
+                "metric_denominators": result["metric_denominators"],
                 "counts": result["counts"],
                 "output": str(args.output.resolve()) if args.output else "",
                 "evaluation_sections": {
@@ -804,6 +926,12 @@ def main() -> None:
                         "status": value.get("status"),
                         "evaluation_tier": value.get("evaluation_tier"),
                         "metrics": value.get("metrics"),
+                        **{
+                            field: value[field] for field in (
+                                *EXECUTION_FIELDS, "scoring_status", "validation_coverage",
+                                "execution_coverage", "metric_denominators",
+                            ) if field in value
+                        },
                         "interpretation": value.get("interpretation", ""),
                         "reason": value.get("reason", ""),
                     }

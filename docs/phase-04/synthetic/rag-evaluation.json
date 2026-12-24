@@ -1,0 +1,1792 @@
+{
+  "generated_at": "2026-12-24T02:51:52.699303+00:00",
+  "report_schema_version": "scholarflow_rag_evaluation.v4",
+  "sections": {
+    "constructed_fixture": {
+      "evaluation_tier": "constructed_fixture",
+      "interpretation": "固定 135-case 构造数据只用于回归检索、引用、拒答、矛盾和证据等级代码；其指标不得描述为真实论文、真实科研结论或专家标注准确率。",
+      "metric_denominators": {
+        "citation_locatability": 105,
+        "citation_precision": 105,
+        "contradiction_escape_rate": 105,
+        "full_text_false_positive_rate": 105,
+        "mrr": 105,
+        "per_paper_diversity": 105,
+        "recall_at_5": 105,
+        "refusal_precision": 30,
+        "refusal_recall": 30
+      },
+      "metrics": {
+        "citation_locatability": 1.0,
+        "citation_precision": 1.0,
+        "contradiction_escape_rate": 0.0,
+        "full_text_false_positive_rate": 0.0,
+        "mrr": 1.0,
+        "per_paper_diversity": 1.0,
+        "recall_at_5": 1.0,
+        "refusal_precision": 1.0,
+        "refusal_recall": 1.0
+      },
+      "result": {
+        "answerable_count": 105,
+        "benchmark_version": "evidence_hybrid_rag.v1",
+        "case_count": 135,
+        "cases": [
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-halluguard-q1",
+            "retrieved_paper_ids": [
+              "paper-halluguard"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-halluguard-q2",
+            "retrieved_paper_ids": [
+              "paper-halluguard"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-halluguard-q3",
+            "retrieved_paper_ids": [
+              "paper-halluguard"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-halluguard-q4",
+            "retrieved_paper_ids": [
+              "paper-halluguard"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-halluguard-q5",
+            "retrieved_paper_ids": [
+              "paper-halluguard"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-halluguard-q6",
+            "retrieved_paper_ids": [
+              "paper-halluguard"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-halluguard-q7",
+            "retrieved_paper_ids": [
+              "paper-halluguard"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-visionfence-q1",
+            "retrieved_paper_ids": [
+              "paper-visionfence"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-visionfence-q2",
+            "retrieved_paper_ids": [
+              "paper-visionfence"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-visionfence-q3",
+            "retrieved_paper_ids": [
+              "paper-visionfence"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-visionfence-q4",
+            "retrieved_paper_ids": [
+              "paper-visionfence"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-visionfence-q5",
+            "retrieved_paper_ids": [
+              "paper-visionfence"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-visionfence-q6",
+            "retrieved_paper_ids": [
+              "paper-visionfence"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-visionfence-q7",
+            "retrieved_paper_ids": [
+              "paper-visionfence"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-groundtrace-q1",
+            "retrieved_paper_ids": [
+              "paper-groundtrace"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-groundtrace-q2",
+            "retrieved_paper_ids": [
+              "paper-groundtrace"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-groundtrace-q3",
+            "retrieved_paper_ids": [
+              "paper-groundtrace"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-groundtrace-q4",
+            "retrieved_paper_ids": [
+              "paper-groundtrace"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-groundtrace-q5",
+            "retrieved_paper_ids": [
+              "paper-groundtrace"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-groundtrace-q6",
+            "retrieved_paper_ids": [
+              "paper-groundtrace"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-groundtrace-q7",
+            "retrieved_paper_ids": [
+              "paper-groundtrace"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-captionshield-q1",
+            "retrieved_paper_ids": [
+              "paper-captionshield"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-captionshield-q2",
+            "retrieved_paper_ids": [
+              "paper-captionshield"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-captionshield-q3",
+            "retrieved_paper_ids": [
+              "paper-captionshield"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-captionshield-q4",
+            "retrieved_paper_ids": [
+              "paper-captionshield"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-captionshield-q5",
+            "retrieved_paper_ids": [
+              "paper-captionshield"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-captionshield-q6",
+            "retrieved_paper_ids": [
+              "paper-captionshield"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-captionshield-q7",
+            "retrieved_paper_ids": [
+              "paper-captionshield"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-evalmirror-q1",
+            "retrieved_paper_ids": [
+              "paper-evalmirror"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-evalmirror-q2",
+            "retrieved_paper_ids": [
+              "paper-evalmirror"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-evalmirror-q3",
+            "retrieved_paper_ids": [
+              "paper-evalmirror"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-evalmirror-q4",
+            "retrieved_paper_ids": [
+              "paper-evalmirror"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-evalmirror-q5",
+            "retrieved_paper_ids": [
+              "paper-evalmirror"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-evalmirror-q6",
+            "retrieved_paper_ids": [
+              "paper-evalmirror"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 1,
+            "id": "paper-evalmirror-q7",
+            "retrieved_paper_ids": [
+              "paper-evalmirror"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-sparselens-q1",
+            "retrieved_paper_ids": [
+              "paper-sparselens"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-sparselens-q2",
+            "retrieved_paper_ids": [
+              "paper-sparselens"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-sparselens-q3",
+            "retrieved_paper_ids": [
+              "paper-sparselens"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-sparselens-q4",
+            "retrieved_paper_ids": [
+              "paper-sparselens"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-sparselens-q5",
+            "retrieved_paper_ids": [
+              "paper-sparselens"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-sparselens-q6",
+            "retrieved_paper_ids": [
+              "paper-sparselens"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-sparselens-q7",
+            "retrieved_paper_ids": [
+              "paper-sparselens"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-circuitprobe-q1",
+            "retrieved_paper_ids": [
+              "paper-circuitprobe"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-circuitprobe-q2",
+            "retrieved_paper_ids": [
+              "paper-circuitprobe"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-circuitprobe-q3",
+            "retrieved_paper_ids": [
+              "paper-circuitprobe"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-circuitprobe-q4",
+            "retrieved_paper_ids": [
+              "paper-circuitprobe"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-circuitprobe-q5",
+            "retrieved_paper_ids": [
+              "paper-circuitprobe"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-circuitprobe-q6",
+            "retrieved_paper_ids": [
+              "paper-circuitprobe"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-circuitprobe-q7",
+            "retrieved_paper_ids": [
+              "paper-circuitprobe"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-tokenscope-q1",
+            "retrieved_paper_ids": [
+              "paper-tokenscope"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-tokenscope-q2",
+            "retrieved_paper_ids": [
+              "paper-tokenscope"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-tokenscope-q3",
+            "retrieved_paper_ids": [
+              "paper-tokenscope"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-tokenscope-q4",
+            "retrieved_paper_ids": [
+              "paper-tokenscope"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-tokenscope-q5",
+            "retrieved_paper_ids": [
+              "paper-tokenscope"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-tokenscope-q6",
+            "retrieved_paper_ids": [
+              "paper-tokenscope"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-tokenscope-q7",
+            "retrieved_paper_ids": [
+              "paper-tokenscope"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-causalpatch-q1",
+            "retrieved_paper_ids": [
+              "paper-causalpatch"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-causalpatch-q2",
+            "retrieved_paper_ids": [
+              "paper-causalpatch"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-causalpatch-q3",
+            "retrieved_paper_ids": [
+              "paper-causalpatch"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-causalpatch-q4",
+            "retrieved_paper_ids": [
+              "paper-causalpatch"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-causalpatch-q5",
+            "retrieved_paper_ids": [
+              "paper-causalpatch"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-causalpatch-q6",
+            "retrieved_paper_ids": [
+              "paper-causalpatch"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-causalpatch-q7",
+            "retrieved_paper_ids": [
+              "paper-causalpatch"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-featureatlas-q1",
+            "retrieved_paper_ids": [
+              "paper-featureatlas"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-featureatlas-q2",
+            "retrieved_paper_ids": [
+              "paper-featureatlas"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-featureatlas-q3",
+            "retrieved_paper_ids": [
+              "paper-featureatlas"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-featureatlas-q4",
+            "retrieved_paper_ids": [
+              "paper-featureatlas"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-featureatlas-q5",
+            "retrieved_paper_ids": [
+              "paper-featureatlas"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-featureatlas-q6",
+            "retrieved_paper_ids": [
+              "paper-featureatlas"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 1,
+            "id": "paper-featureatlas-q7",
+            "retrieved_paper_ids": [
+              "paper-featureatlas"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-tempscale-q1",
+            "retrieved_paper_ids": [
+              "paper-tempscale"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-tempscale-q2",
+            "retrieved_paper_ids": [
+              "paper-tempscale"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-tempscale-q3",
+            "retrieved_paper_ids": [
+              "paper-tempscale"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-tempscale-q4",
+            "retrieved_paper_ids": [
+              "paper-tempscale"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-tempscale-q5",
+            "retrieved_paper_ids": [
+              "paper-tempscale"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-tempscale-q6",
+            "retrieved_paper_ids": [
+              "paper-tempscale"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-tempscale-q7",
+            "retrieved_paper_ids": [
+              "paper-tempscale"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-robustcal-q1",
+            "retrieved_paper_ids": [
+              "paper-robustcal"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-robustcal-q2",
+            "retrieved_paper_ids": [
+              "paper-robustcal"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-robustcal-q3",
+            "retrieved_paper_ids": [
+              "paper-robustcal"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-robustcal-q4",
+            "retrieved_paper_ids": [
+              "paper-robustcal"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-robustcal-q5",
+            "retrieved_paper_ids": [
+              "paper-robustcal"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-robustcal-q6",
+            "retrieved_paper_ids": [
+              "paper-robustcal"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-robustcal-q7",
+            "retrieved_paper_ids": [
+              "paper-robustcal"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-bayesbin-q1",
+            "retrieved_paper_ids": [
+              "paper-bayesbin"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-bayesbin-q2",
+            "retrieved_paper_ids": [
+              "paper-bayesbin"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-bayesbin-q3",
+            "retrieved_paper_ids": [
+              "paper-bayesbin"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-bayesbin-q4",
+            "retrieved_paper_ids": [
+              "paper-bayesbin"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-bayesbin-q5",
+            "retrieved_paper_ids": [
+              "paper-bayesbin"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-bayesbin-q6",
+            "retrieved_paper_ids": [
+              "paper-bayesbin"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-bayesbin-q7",
+            "retrieved_paper_ids": [
+              "paper-bayesbin"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-selectivegate-q1",
+            "retrieved_paper_ids": [
+              "paper-selectivegate"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-selectivegate-q2",
+            "retrieved_paper_ids": [
+              "paper-selectivegate"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-selectivegate-q3",
+            "retrieved_paper_ids": [
+              "paper-selectivegate"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-selectivegate-q4",
+            "retrieved_paper_ids": [
+              "paper-selectivegate"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-selectivegate-q5",
+            "retrieved_paper_ids": [
+              "paper-selectivegate"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-selectivegate-q6",
+            "retrieved_paper_ids": [
+              "paper-selectivegate"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-selectivegate-q7",
+            "retrieved_paper_ids": [
+              "paper-selectivegate"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-confidencemap-q1",
+            "retrieved_paper_ids": [
+              "paper-confidencemap"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-confidencemap-q2",
+            "retrieved_paper_ids": [
+              "paper-confidencemap"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-confidencemap-q3",
+            "retrieved_paper_ids": [
+              "paper-confidencemap"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-confidencemap-q4",
+            "retrieved_paper_ids": [
+              "paper-confidencemap"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-confidencemap-q5",
+            "retrieved_paper_ids": [
+              "paper-confidencemap"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-confidencemap-q6",
+            "retrieved_paper_ids": [
+              "paper-confidencemap"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 1,
+            "id": "paper-confidencemap-q7",
+            "retrieved_paper_ids": [
+              "paper-confidencemap"
+            ],
+            "should_refuse": false,
+            "status": "partial"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-01",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-02",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-03",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-04",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-05",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-06",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-07",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-08",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-09",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-10",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-11",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-12",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-13",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-14",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-15",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-16",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-17",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-18",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-19",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-20",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-21",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-22",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-23",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-24",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-25",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-26",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-27",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "multimodal_hallucination",
+            "gold_rank": 0,
+            "id": "refuse-28",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "mechanistic_interpretability",
+            "gold_rank": 0,
+            "id": "refuse-29",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          },
+          {
+            "direction": "uncertainty_calibration",
+            "gold_rank": 0,
+            "id": "refuse-30",
+            "retrieved_paper_ids": [],
+            "should_refuse": true,
+            "status": "no_reliable_hit"
+          }
+        ],
+        "counts": {
+          "citation_correct": 105,
+          "citation_total": 105,
+          "contradiction_checks": 105,
+          "contradiction_escapes": 0,
+          "false_full_text_hits": 0,
+          "full_text_hits": 105,
+          "predicted_refusals": 30,
+          "recall_hits": 105,
+          "refusal_false_positives": 0,
+          "true_refusals": 30
+        },
+        "direction_count": 3,
+        "metric_denominators": {
+          "citation_locatability": 105,
+          "citation_precision": 105,
+          "contradiction_escape_rate": 105,
+          "full_text_false_positive_rate": 105,
+          "mrr": 105,
+          "per_paper_diversity": 105,
+          "recall_at_5": 105,
+          "refusal_precision": 30,
+          "refusal_recall": 30
+        },
+        "metrics": {
+          "citation_locatability": 1.0,
+          "citation_precision": 1.0,
+          "contradiction_escape_rate": 0.0,
+          "full_text_false_positive_rate": 0.0,
+          "mrr": 1.0,
+          "per_paper_diversity": 1.0,
+          "recall_at_5": 1.0,
+          "refusal_precision": 1.0,
+          "refusal_recall": 1.0
+        },
+        "refusal_count": 30
+      },
+      "status": "complete"
+    },
+    "development_benchmark": {
+      "attempted_count": 2,
+      "blocked_count": 0,
+      "candidate_count": 3,
+      "case_count": 3,
+      "cases": [
+        {
+          "answer_comparator": "numeric_with_unit",
+          "answer_correct": true,
+          "answer_format_valid": true,
+          "answer_unit_correct": true,
+          "answer_value_correct": true,
+          "answerable": true,
+          "case_id": "e2e-answerable",
+          "citation_binding_correct": true,
+          "domain": "offline-contract",
+          "errors": [],
+          "evidence_level": "full_text",
+          "execution_status": "partial",
+          "final_answer_correct": true,
+          "gold_rank": 1,
+          "paper_id": "arxiv-2602.12345",
+          "predicted_refusal": false,
+          "published_claim_count": 1,
+          "required_conditions_correct": true,
+          "withheld_claim_count": 0
+        },
+        {
+          "answer_comparator": "numeric_with_unit",
+          "answer_correct": false,
+          "answer_format_valid": false,
+          "answer_unit_correct": false,
+          "answer_value_correct": false,
+          "answerable": true,
+          "case_id": "second",
+          "citation_binding_correct": false,
+          "domain": "offline-contract",
+          "errors": [
+            "wrong_page: expected 1, got 2",
+            "wrong_section: expected results, got limitations",
+            "wrong_machine_anchor: chunk/excerpt hash is not approved",
+            "invalid_citation: claim has missing, unverified or mismatched evidence arxiv-2602.12345:limitations:p.2:chunk-2",
+            "unsupported_claim: statement fails the deterministic answer expectation",
+            "missing_or_ambiguous_measurement: value",
+            "answer_value_mismatch",
+            "answer_unit_mismatch"
+          ],
+          "evidence_level": "full_text",
+          "execution_status": "partial",
+          "final_answer_correct": false,
+          "gold_rank": 1,
+          "paper_id": "arxiv-2602.12345",
+          "predicted_refusal": false,
+          "published_claim_count": 2,
+          "required_conditions_correct": true,
+          "withheld_claim_count": 0
+        }
+      ],
+      "counts": {
+        "answer_dimension_attempts": 2,
+        "answer_unit_attempts": 2,
+        "answerable_cases": 2,
+        "blocked_predictions": 0,
+        "cases": 2,
+        "citation_binding_attempts": 2,
+        "citation_recall_hits": 2,
+        "claims": 3,
+        "correct_answer_units": 1,
+        "correct_answer_values": 1,
+        "correct_answers": 1,
+        "correct_citation_bindings": 1,
+        "correct_citations": 2,
+        "correct_claims": 2,
+        "correct_final_answers": 1,
+        "correct_machine_anchors": 2,
+        "correct_page_locators": 2,
+        "correct_required_conditions": 2,
+        "correct_source_identities": 3,
+        "error_predictions": 0,
+        "evidence_assertions": 3,
+        "executed_predictions": 2,
+        "invalid_predictions": 0,
+        "locatable_citations": 3,
+        "machine_anchor_attempts": 3,
+        "missing_predictions": 0,
+        "page_locator_attempts": 3,
+        "predicted_answers": 2,
+        "predicted_refusals": 0,
+        "recall_hits": 2,
+        "reciprocal_rank_micros": 2000000,
+        "refusal_cases": 0,
+        "source_identity_attempts": 3,
+        "unsupported_claims": 1,
+        "used_citations": 3,
+        "valid_answer_formats": 1,
+        "withheld_claims": 0
+      },
+      "dataset_id": "real-paper-e2e-contract",
+      "evaluation_tier": "development_benchmark",
+      "excluded_case_count": 1,
+      "excluded_status_counts": {
+        "invalid": 1
+      },
+      "executed_count": 2,
+      "execution_coverage": 1.0,
+      "expert_review_available": false,
+      "failed_count": 0,
+      "gap_to_minimum": 48,
+      "groups": {
+        "by_domain": {
+          "offline-contract": {
+            "case_count": 2,
+            "metric_denominators": {
+              "answer_format_valid": 2,
+              "answer_precision": 2,
+              "answer_recall": 2,
+              "answer_unit_correct": 2,
+              "answer_value_correct": 2,
+              "citation_binding_correct": 2,
+              "citation_locatability": 3,
+              "citation_precision": 3,
+              "citation_recall": 2,
+              "contradiction_escape_rate": 0,
+              "evidence_level_false_positive_rate": 3,
+              "figure_locator_accuracy": 0,
+              "final_answer_correct": 2,
+              "machine_anchor_accuracy": 3,
+              "mrr": 2,
+              "page_locator_accuracy": 3,
+              "paragraph_locator_accuracy": 0,
+              "recall_at_5": 2,
+              "refusal_precision": 0,
+              "refusal_recall": 0,
+              "required_conditions_correct": 2,
+              "semantic_locator_accuracy": 0,
+              "source_identity_accuracy": 3,
+              "table_locator_accuracy": 0,
+              "unsupported_claim_rate": 3
+            },
+            "metrics": {
+              "answer_format_valid": 0.5,
+              "answer_precision": 0.5,
+              "answer_recall": 0.5,
+              "answer_unit_correct": 0.5,
+              "answer_value_correct": 0.5,
+              "citation_binding_correct": 0.5,
+              "citation_locatability": 1.0,
+              "citation_precision": 0.666667,
+              "citation_recall": 1.0,
+              "contradiction_escape_rate": null,
+              "evidence_level_false_positive_rate": 0.0,
+              "figure_locator_accuracy": null,
+              "final_answer_correct": 0.5,
+              "machine_anchor_accuracy": 0.666667,
+              "mrr": 1.0,
+              "page_locator_accuracy": 0.666667,
+              "paragraph_locator_accuracy": null,
+              "recall_at_5": 1.0,
+              "refusal_precision": null,
+              "refusal_recall": null,
+              "required_conditions_correct": 1.0,
+              "semantic_locator_accuracy": null,
+              "source_identity_accuracy": 1.0,
+              "table_locator_accuracy": null,
+              "unsupported_claim_rate": 0.333333
+            }
+          }
+        },
+        "by_evidence_level": {
+          "full_text": {
+            "case_count": 2,
+            "metric_denominators": {
+              "answer_format_valid": 2,
+              "answer_precision": 2,
+              "answer_recall": 2,
+              "answer_unit_correct": 2,
+              "answer_value_correct": 2,
+              "citation_binding_correct": 2,
+              "citation_locatability": 3,
+              "citation_precision": 3,
+              "citation_recall": 2,
+              "contradiction_escape_rate": 0,
+              "evidence_level_false_positive_rate": 3,
+              "figure_locator_accuracy": 0,
+              "final_answer_correct": 2,
+              "machine_anchor_accuracy": 3,
+              "mrr": 2,
+              "page_locator_accuracy": 3,
+              "paragraph_locator_accuracy": 0,
+              "recall_at_5": 2,
+              "refusal_precision": 0,
+              "refusal_recall": 0,
+              "required_conditions_correct": 2,
+              "semantic_locator_accuracy": 0,
+              "source_identity_accuracy": 3,
+              "table_locator_accuracy": 0,
+              "unsupported_claim_rate": 3
+            },
+            "metrics": {
+              "answer_format_valid": 0.5,
+              "answer_precision": 0.5,
+              "answer_recall": 0.5,
+              "answer_unit_correct": 0.5,
+              "answer_value_correct": 0.5,
+              "citation_binding_correct": 0.5,
+              "citation_locatability": 1.0,
+              "citation_precision": 0.666667,
+              "citation_recall": 1.0,
+              "contradiction_escape_rate": null,
+              "evidence_level_false_positive_rate": 0.0,
+              "figure_locator_accuracy": null,
+              "final_answer_correct": 0.5,
+              "machine_anchor_accuracy": 0.666667,
+              "mrr": 1.0,
+              "page_locator_accuracy": 0.666667,
+              "paragraph_locator_accuracy": null,
+              "recall_at_5": 1.0,
+              "refusal_precision": null,
+              "refusal_recall": null,
+              "required_conditions_correct": 1.0,
+              "semantic_locator_accuracy": null,
+              "source_identity_accuracy": 1.0,
+              "table_locator_accuracy": null,
+              "unsupported_claim_rate": 0.333333
+            }
+          }
+        },
+        "by_paper": {
+          "arxiv-2602.12345": {
+            "case_count": 2,
+            "metric_denominators": {
+              "answer_format_valid": 2,
+              "answer_precision": 2,
+              "answer_recall": 2,
+              "answer_unit_correct": 2,
+              "answer_value_correct": 2,
+              "citation_binding_correct": 2,
+              "citation_locatability": 3,
+              "citation_precision": 3,
+              "citation_recall": 2,
+              "contradiction_escape_rate": 0,
+              "evidence_level_false_positive_rate": 3,
+              "figure_locator_accuracy": 0,
+              "final_answer_correct": 2,
+              "machine_anchor_accuracy": 3,
+              "mrr": 2,
+              "page_locator_accuracy": 3,
+              "paragraph_locator_accuracy": 0,
+              "recall_at_5": 2,
+              "refusal_precision": 0,
+              "refusal_recall": 0,
+              "required_conditions_correct": 2,
+              "semantic_locator_accuracy": 0,
+              "source_identity_accuracy": 3,
+              "table_locator_accuracy": 0,
+              "unsupported_claim_rate": 3
+            },
+            "metrics": {
+              "answer_format_valid": 0.5,
+              "answer_precision": 0.5,
+              "answer_recall": 0.5,
+              "answer_unit_correct": 0.5,
+              "answer_value_correct": 0.5,
+              "citation_binding_correct": 0.5,
+              "citation_locatability": 1.0,
+              "citation_precision": 0.666667,
+              "citation_recall": 1.0,
+              "contradiction_escape_rate": null,
+              "evidence_level_false_positive_rate": 0.0,
+              "figure_locator_accuracy": null,
+              "final_answer_correct": 0.5,
+              "machine_anchor_accuracy": 0.666667,
+              "mrr": 1.0,
+              "page_locator_accuracy": 0.666667,
+              "paragraph_locator_accuracy": null,
+              "recall_at_5": 1.0,
+              "refusal_precision": null,
+              "refusal_recall": null,
+              "required_conditions_correct": 1.0,
+              "semantic_locator_accuracy": null,
+              "source_identity_accuracy": 1.0,
+              "table_locator_accuracy": null,
+              "unsupported_claim_rate": 0.333333
+            }
+          }
+        }
+      },
+      "human_review_required": false,
+      "interpretation": "这些指标来自经过固定来源、版本、页码、证据片段和机器锚点确定性校验的开发案例；用于衡量系统回归表现，不代表真实科研准确率。",
+      "invalid_count": 0,
+      "metric_denominators": {
+        "answer_format_valid": 2,
+        "answer_precision": 2,
+        "answer_recall": 2,
+        "answer_unit_correct": 2,
+        "answer_value_correct": 2,
+        "citation_binding_correct": 2,
+        "citation_locatability": 3,
+        "citation_precision": 3,
+        "citation_recall": 2,
+        "contradiction_escape_rate": 0,
+        "evidence_level_false_positive_rate": 3,
+        "figure_locator_accuracy": 0,
+        "final_answer_correct": 2,
+        "machine_anchor_accuracy": 3,
+        "mrr": 2,
+        "page_locator_accuracy": 3,
+        "paragraph_locator_accuracy": 0,
+        "recall_at_5": 2,
+        "refusal_precision": 0,
+        "refusal_recall": 0,
+        "required_conditions_correct": 2,
+        "semantic_locator_accuracy": 0,
+        "source_identity_accuracy": 3,
+        "table_locator_accuracy": 0,
+        "unsupported_claim_rate": 3
+      },
+      "metrics": {
+        "answer_format_valid": 0.5,
+        "answer_precision": 0.5,
+        "answer_recall": 0.5,
+        "answer_unit_correct": 0.5,
+        "answer_value_correct": 0.5,
+        "citation_binding_correct": 0.5,
+        "citation_locatability": 1.0,
+        "citation_precision": 0.666667,
+        "citation_recall": 1.0,
+        "contradiction_escape_rate": null,
+        "evidence_level_false_positive_rate": 0.0,
+        "figure_locator_accuracy": null,
+        "final_answer_correct": 0.5,
+        "machine_anchor_accuracy": 0.666667,
+        "mrr": 1.0,
+        "page_locator_accuracy": 0.666667,
+        "paragraph_locator_accuracy": null,
+        "recall_at_5": 1.0,
+        "refusal_precision": null,
+        "refusal_recall": null,
+        "required_conditions_correct": 1.0,
+        "semantic_locator_accuracy": null,
+        "source_identity_accuracy": 1.0,
+        "table_locator_accuracy": null,
+        "unsupported_claim_rate": 0.333333
+      },
+      "minimum_target": 50,
+      "missing_count": 0,
+      "prediction_set_id": "offline-system-1ea5192598d99585",
+      "prediction_source": "offline_system_run",
+      "reason": "部分候选未通过校验、输出无效或执行不完整。",
+      "recall_k": 5,
+      "refusal_count": 0,
+      "report_schema_version": "real_paper_report.v1",
+      "review_status": "development_validated",
+      "scoring_status": "complete",
+      "source_validation": {
+        "case_results": [
+          {
+            "case_id": "e2e-answerable",
+            "errors": [],
+            "source_match": {
+              "chunk_hash": "76af0d228fac7e77d1cc6e5eae40d37fc84dba9f06070a556400e5528f30b282",
+              "chunk_index": 0,
+              "end": 62,
+              "evidence_excerpt_hash": "46bc3514dd14c40f9c1abb2574a2ddd73241c7d73adfda928070ca144af54e38",
+              "normalized_section": "results",
+              "page": 1,
+              "start": 0
+            },
+            "status": "validated"
+          },
+          {
+            "case_id": "second",
+            "errors": [],
+            "source_match": {
+              "chunk_hash": "76af0d228fac7e77d1cc6e5eae40d37fc84dba9f06070a556400e5528f30b282",
+              "chunk_index": 0,
+              "end": 62,
+              "evidence_excerpt_hash": "46bc3514dd14c40f9c1abb2574a2ddd73241c7d73adfda928070ca144af54e38",
+              "normalized_section": "results",
+              "page": 1,
+              "start": 0
+            },
+            "status": "validated"
+          },
+          {
+            "case_id": "wrong-label",
+            "errors": [
+              "evidence_excerpt does not establish gold_claim wording, relation, conditions or value",
+              "evidence_excerpt does not support answer_expectation"
+            ],
+            "source_match": {
+              "chunk_hash": "76af0d228fac7e77d1cc6e5eae40d37fc84dba9f06070a556400e5528f30b282",
+              "chunk_index": 0,
+              "end": 62,
+              "evidence_excerpt_hash": "46bc3514dd14c40f9c1abb2574a2ddd73241c7d73adfda928070ca144af54e38",
+              "normalized_section": "results",
+              "page": 1,
+              "start": 0
+            },
+            "status": "invalid"
+          }
+        ],
+        "status": "partial",
+        "target_case_count": 50,
+        "validated_count": 2
+      },
+      "status": "partial",
+      "system_version": "real_paper_prediction_runner.v3",
+      "valid_answer_count": 2,
+      "validated_count": 2,
+      "validation_coverage": 0.666667
+    },
+    "expert_labelled_optional": {
+      "evaluation_tier": "expert_labelled",
+      "interpretation": "专家审核是可选扩展，不是 development benchmark 的前置条件。",
+      "metrics": null,
+      "reason": "可选 expert dataset 未配置或为空；不影响开发评测。",
+      "status": "not_configured"
+    },
+    "live_external_smoke": {
+      "evaluation_tier": "live_external_smoke",
+      "fixture_fallback_used": false,
+      "metrics": null,
+      "reason": "离线 benchmark 不运行 arXiv/OpenAlex/PDF 网络检查；live smoke 必须由独立命令和独立报告执行。",
+      "status": "not_run"
+    }
+  }
+}

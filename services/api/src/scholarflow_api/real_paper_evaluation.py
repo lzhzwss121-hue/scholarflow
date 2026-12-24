@@ -8,7 +8,8 @@ from typing import Any, Literal
 
 from pydantic import Field, model_validator
 
-from scholarflow_api.rag_answer import semantic_conflict_reasons
+from scholarflow_api.rag_answer import render_answer_text, semantic_conflict_reasons
+from scholarflow_api.real_paper_facts import measurements
 from scholarflow_api.real_paper_dataset import (
     EvidenceLevel,
     EvidenceLocator,
@@ -17,7 +18,10 @@ from scholarflow_api.real_paper_dataset import (
     RealPaperEvaluationCase,
     StrictModel,
     AnswerComparisonResult,
+    _contains_term,
+    _parse_unordered_values,
     compare_answer_expectation,
+    evidence_excerpt_checksum,
     evaluation_cases,
     load_real_paper_dataset as load_audited_real_paper_dataset,
     real_paper_dataset_json_schema,
@@ -34,7 +38,7 @@ _EVIDENCE_RANK = {
     "supplemental_text": 2,
     "full_text": 3,
 }
-_TRUSTED_SUPPORT_METHODS = {"exact_quote", "model_checked", "human"}
+_TRUSTED_SUPPORT_METHODS = {"exact_quote", "human"}
 
 
 class PredictedCitation(StrictModel):
@@ -271,10 +275,137 @@ def evaluate_real_paper_predictions(
         "case_count": len(selected_cases),
         "excluded_case_count": len(dataset.cases) - len(selected_cases),
         "metrics": aggregate["metrics"],
+        "metric_denominators": aggregate["metric_denominators"],
         "counts": aggregate["counts"],
         "groups": groups,
         "cases": aggregate["cases"],
     }
+
+
+def _uses_quote_spans(prediction: RealPaperCasePrediction) -> bool:
+    metadata = prediction.runtime_metadata
+    # Runners before v3 stored a checksum of the full retrieval block even
+    # for a used citation and made neither answer field mandatory.
+    return bool(metadata and re.fullmatch(
+        r"real_paper_prediction_runner\.v(?:[3-9]|[1-9]\d+)", metadata.runner_version,
+    ))
+
+
+def _prediction_source_errors(
+    case: RealPaperEvaluationCase, prediction: RealPaperCasePrediction,
+) -> list[str]:
+    errors = []
+    if prediction.project_id != case.project_id:
+        errors.append("cross_project_prediction: prediction belongs to another project")
+    identity = prediction.source_identity
+    if identity and (
+        identity.paper_id != case.paper_id
+        or identity.version != case.paper_version
+        or identity.sha256 != case.source_hash
+        or identity.page_count != case.source_page_count
+        or identity.source_url.strip() != case.source_url.strip()
+    ):
+        errors.append("wrong_source_identity: prediction does not match the fixed resource")
+    runtime = prediction.runtime_metadata
+    if runtime and runtime.ingestion_status != "verified_full_text" and (
+        _uses_quote_spans(prediction) or runtime.ingestion_status != "complete"
+    ):
+        errors.append("unverified_ingestion: fixed resource ingestion was not verified")
+    return errors
+
+
+def _published_body(
+    prediction: RealPaperCasePrediction, published: list[PredictedClaim],
+) -> tuple[str, bool]:
+    """Recognize the production envelope only by reproducing every line and ID.
+
+    A v1 claim-only record may omit answer. An explicitly empty modern body
+    cannot fall back to the claims, nor can a body with an altered citation.
+    """
+    body = prediction.answer.strip()
+    if (
+        not _uses_quote_spans(prediction)
+        and "answer" not in prediction.model_fields_set and prediction.answer_kind is None
+    ):
+        return "\n".join(c.statement for c in published), True
+    records = [c.model_dump() for c in published]
+    statements = "\n".join(c.statement for c in published)
+    if body == statements:
+        return body, True
+    if body and any(body == render_answer_text(records, language=lang) for lang in ("en", "zh")):
+        return statements, True
+    # Plain v1 answers are scored separately. Allow inline IDs only when the
+    # complete rendered statement (including every binding) is reproduced.
+    lines = [
+        (claim.statement + " " + " ".join(f"[{key}]" for key in claim.citation_ids)).strip()
+        for claim in published
+    ]
+    if body and body == "\n".join(lines):
+        return statements, True
+    return body, False
+
+
+def _claim_comparisons(
+    case: RealPaperEvaluationCase, published: list[PredictedClaim],
+) -> tuple[list[AnswerComparisonResult], bool]:
+    """Every claim must pass on its own. Only independent fact keys may split."""
+    expectation = case.answer_expectation
+    expected = expectation.expected_value
+    keys = set()
+    if expectation.comparator == "unordered_set":
+        keys = {_normalize_text(value) for value in expected}
+    elif expectation.comparator == "required_fact_slots":
+        keys = {key for key, value in expected.items() if type(value) in (int, float)}
+        if len(keys) < 2:
+            keys.clear()
+
+    covered = set()
+    comparisons = []
+    for claim in published:
+        target = expectation
+        if keys:
+            if expectation.comparator == "unordered_set":
+                present = keys & _parse_unordered_values(claim.statement)
+                subset = sorted(present)
+            else:
+                present = {key for key in keys if _contains_term(claim.statement, key)}
+                subset = {k: v for k, v in expected.items() if k not in keys or k in present}
+            if present:
+                target = expectation.model_copy(update={"expected_value": subset})
+                covered.update(present)
+        comparisons.append(compare_answer_expectation(
+            target, claim.statement, expected_reference=case.gold_claim,
+        ))
+    return comparisons, covered == keys
+
+
+def _conflicts(
+    case: RealPaperEvaluationCase, statement: str, evaluation: AnswerComparisonResult,
+) -> list[str]:
+    if not case.gold_claim:
+        return []
+    conflicts = semantic_conflict_reasons(statement, case.gold_claim)
+    if evaluation.correct_without_citation:
+        # The typed comparator already checked units, signs, aliases and tolerance.
+        ignored = []
+        if evaluation.comparator in {"numeric", "numeric_with_unit", "required_fact_slots"}:
+            ignored.append("数字或单位不一致")
+        if case.answer_expectation.accepted_aliases:
+            ignored.extend(["数据集、指标、模型或比较对象不一致", "数字或单位不一致"])
+        conflicts = [reason for reason in conflicts if not reason.startswith(tuple(ignored))]
+    if any(_normalize_text(statement) == _normalize_text(trap) for trap in case.contradiction_claims):
+        conflicts.append("known_contradiction: claim matches an annotated contradiction trap")
+    return conflicts
+
+
+def _matches_retrieval(citation: PredictedCitation, hit: PredictedCitation) -> bool:
+    # The used excerpt may be shorter than the retrieved block. Never drop
+    # the block identity or use the opaque ID alone to match the two.
+    machine = citation.machine_locator
+    if not machine or not machine.chunk_hash:
+        return citation == hit
+    exclude = {"machine_locator": {"evidence_excerpt_hash"}}
+    return citation.model_dump(exclude=exclude) == hit.model_dump(exclude=exclude)
 
 
 def _evaluate_cases(
@@ -284,39 +415,60 @@ def _evaluate_cases(
     recall_k: int,
     trusted_system_run: bool,
 ) -> dict[str, Any]:
-    counts: Counter[str] = Counter()
+    counts: Counter[str] = Counter(dict.fromkeys((
+        "executed_predictions", "missing_predictions", "blocked_predictions",
+        "error_predictions", "predicted_answers", "predicted_refusals", "invalid_predictions",
+        "answerable_cases", "refusal_cases", "answer_dimension_attempts",
+    ), 0))
     case_results: list[dict[str, Any]] = []
 
     for case in cases:
         prediction = prediction_map.get(case.case_id)
-        errors: list[str] = []
         counts["cases"] += 1
         counts["answerable_cases" if case.answerable else "refusal_cases"] += 1
-        if prediction is None:
-            errors.append("missing_prediction: no system output was supplied for this case")
-            prediction = RealPaperCasePrediction(
-                case_id=case.case_id,
-                project_id=case.project_id,
-                refused=True,
-                execution_status="blocked",
-                error="No system prediction was supplied.",
-                retrieved_citations=[],
-                used_citations=[],
-                claims=[],
+        status = prediction.execution_status if prediction else "missing"
+        runtime = prediction.runtime_metadata if prediction else None
+        if status in {"complete", "partial"} and runtime:
+            stages = {runtime.retrieval_status, runtime.answer_status, runtime.ingestion_status}
+            if stages & {"error", "failed"}:
+                status = "error"
+            elif "blocked" in stages:
+                status = "blocked"
+        result = {
+            "case_id": case.case_id,
+            "paper_id": case.paper_id,
+            "domain": case.domain,
+            "evidence_level": case.evidence_level,
+            "answerable": case.answerable,
+            "execution_status": status,
+            "answer_comparator": case.answer_expectation.comparator,
+        }
+        case_results.append(result)
+        if prediction is None or status in {"blocked", "error"}:
+            counts[f"{status}_predictions"] += 1
+            error = (
+                f"prediction_{status}: {prediction.error or 'runtime stage did not complete'}" if prediction
+                else "missing_prediction: no system output was supplied for this case"
             )
-        execution_completed = prediction.execution_status in {"complete", "partial"}
-        if not execution_completed:
-            counts[f"{prediction.execution_status}_predictions"] += 1
-            errors.append(
-                f"prediction_{prediction.execution_status}: {prediction.error or 'execution did not complete'}"
+            result.update(
+                errors=[error], predicted_refusal=None, gold_rank=None,
+                answer_format_valid=None, answer_value_correct=None, answer_unit_correct=None,
+                required_conditions_correct=None, citation_binding_correct=None,
+                final_answer_correct=None, answer_correct=None,
             )
+            continue
+
+        counts["executed_predictions"] += 1
+        errors = _prediction_source_errors(case, prediction)
+        source_ok = not errors
+        require_quote = trusted_system_run and _uses_quote_spans(prediction)
 
         retrieved = prediction.retrieved_citations[:recall_k]
         rank = next(
             (
                 index
                 for index, citation in enumerate(retrieved, start=1)
-                if _citation_is_acceptable(citation, case)
+                if source_ok and _citation_is_acceptable(citation, case)
             ),
             0,
         )
@@ -325,23 +477,38 @@ def _evaluate_cases(
             counts["reciprocal_rank_micros"] += round(1_000_000 / rank)
 
         used_by_id = {item.citation_id: item for item in prediction.used_citations}
+        retrieved_by_id = {item.citation_id: item for item in prediction.retrieved_citations}
+        retrieved_ids = Counter(item.citation_id for item in prediction.retrieved_citations)
+        used_ids = Counter(item.citation_id for item in prediction.used_citations)
+        valid_ids = set()
+        verified_full_text_ids = set()
         citation_errors: list[str] = []
         for citation in prediction.used_citations:
             counts["used_citations"] += 1
-            source_identity_correct = _source_identity_is_correct(citation, case)
+            source_identity_correct = source_ok and _source_identity_is_correct(citation, case)
             page_correct = _page_is_correct(citation, case)
-            machine_anchor_correct = _machine_anchor_is_correct(citation, case)
+            machine_anchor_correct = _machine_anchor_is_correct(citation, case, require_quote=require_quote)
             if source_identity_correct:
                 counts["correct_source_identities"] += 1
             if page_correct:
                 counts["correct_page_locators"] += 1
             if machine_anchor_correct:
                 counts["correct_machine_anchors"] += 1
-            acceptable = _citation_is_acceptable(citation, case)
-            if acceptable:
-                counts["correct_citations"] += 1
-            else:
-                citation_errors.extend(_citation_errors(citation, case))
+            key = citation.citation_id
+            acceptable = _citation_is_acceptable(citation, case, require_quote=require_quote)
+            if (
+                used_ids[key] != 1 or retrieved_ids[key] != 1
+                or not _matches_retrieval(citation, retrieved_by_id[key])
+            ):
+                citation_errors.append(f"invalid_citation: {key} must resolve to one matching retrieval")
+            elif source_identity_correct:
+                if citation.evidence_level == "full_text" and citation.evidence_verified:
+                    verified_full_text_ids.add(key)
+                if acceptable:
+                    counts["correct_citations"] += 1
+                    valid_ids.add(key)
+            if not acceptable:
+                citation_errors.extend(_citation_errors(citation, case, require_quote=require_quote))
             if _citation_is_locatable(citation):
                 counts["locatable_citations"] += 1
             predicted_semantic = citation.semantic_locator
@@ -356,296 +523,186 @@ def _evaluate_cases(
         counts["page_locator_attempts"] += len(prediction.used_citations)
         counts["source_identity_attempts"] += len(prediction.used_citations)
         counts["machine_anchor_attempts"] += len(prediction.used_citations)
-        if case.answerable and any(
-            _citation_is_acceptable(citation, case)
-            for citation in prediction.used_citations
-        ):
+        if case.answerable and valid_ids:
             counts["citation_recall_hits"] += 1
 
-        prediction_is_refusal = prediction.refused or prediction.answer_kind == "no_answer"
-        predicted_answer = execution_completed and not prediction_is_refusal
-        if predicted_answer:
-            counts["predicted_answers"] += 1
-        elif execution_completed:
-            counts["predicted_refusals"] += 1
+        # Only supported claims are published by the RAG renderer. A withheld
+        # candidate is diagnostic, not a statement in the answer or a citation.
+        published = [claim for claim in prediction.claims if claim.status == "supported"]
+        withheld = len(prediction.claims) - len(published)
+        counts["withheld_claims"] += withheld
+        body, rendered = _published_body(prediction, published)
+        refusal = prediction.refused or prediction.answer_kind == "no_answer"
+        consistent_kind = prediction.answer_kind is None or (
+            prediction.refused == (prediction.answer_kind == "no_answer")
+        )
+        valid_shape = consistent_kind and (
+            not body and not published and not used_by_id if refusal else bool(body)
+        )
+        if require_quote:
+            valid_shape &= prediction.answer_kind is not None and "answer" in prediction.model_fields_set
+            valid_shape &= rendered and source_ok
+            if runtime and "no_reliable_hit" in {runtime.retrieval_status, runtime.answer_status}:
+                valid_shape &= refusal
+        if not valid_shape:
+            counts["invalid_predictions"] += 1
+            errors.append("invalid_prediction: missing or inconsistent answer, source, flags or published claims")
+        else:
+            counts["predicted_refusals" if refusal else "predicted_answers"] += 1
 
-        correct_claims = 0
-        claim_evaluations: list[tuple[AnswerComparisonResult, bool]] = []
-        for claim in prediction.claims if execution_completed else []:
+        comparisons, complete = _claim_comparisons(case, published)
+        refs = {key for claim in published for key in claim.citation_ids}
+        all_bound = bool(published) and set(used_by_id) == refs == valid_ids
+        if set(used_by_id) - refs:
+            errors.append("unbound_citation: used citations were not attached to published claims")
+        if not complete:
+            errors.append("missing_required_fact: published claims omit required facts")
+        content_ok = True
+        conflicts = []
+        for claim, comparison in zip(published, comparisons):
             counts["claims"] += 1
-            claim_citations = [
-                used_by_id[citation_id]
-                for citation_id in claim.citation_ids
-                if citation_id in used_by_id
-            ]
-            missing_ids = [
-                citation_id
-                for citation_id in claim.citation_ids
-                if citation_id not in used_by_id
-            ]
-            if missing_ids:
-                errors.append(
-                    "invalid_citation: claim references unavailable IDs "
-                    + ", ".join(missing_ids)
+            ids = set(claim.citation_ids)
+            missing_ids = ids - valid_ids
+            binding_ok = bool(ids) and not missing_ids and claim.evidence_level == case.evidence_level
+            if require_quote and binding_ok:
+                checksum = evidence_excerpt_checksum(claim.statement)
+                binding_ok = claim.method == "exact_quote" and all(
+                    used_by_id[key].machine_locator.evidence_excerpt_hash == checksum for key in ids
                 )
-            answer_evaluation = compare_answer_expectation(
-                case.answer_expectation,
-                claim.statement,
-                expected_reference=case.gold_claim,
-                refused=False,
-                answer_kind="answer",
-                has_supported_claim=claim.status == "supported",
-            )
-            conflict_reasons = (
-                semantic_conflict_reasons(claim.statement, case.gold_claim)
-                if case.gold_claim
-                else []
-            )
-            if answer_evaluation.correct_without_citation:
-                ignored_prefixes: list[str] = []
-                if case.answer_expectation.comparator in {
-                    "numeric",
-                    "numeric_with_unit",
-                    "required_fact_slots",
-                }:
-                    ignored_prefixes.append("数字或单位不一致")
-                if case.answer_expectation.accepted_aliases:
-                    ignored_prefixes.extend(
-                        [
-                            "数据集、指标、模型或比较对象不一致",
-                            "数字或单位不一致",
-                        ]
-                    )
-                conflict_reasons = [
-                    reason
-                    for reason in conflict_reasons
-                    if not ignored_prefixes
-                    or not reason.startswith(tuple(ignored_prefixes))
-                ]
-            known_contradiction = any(
-                _normalize_text(claim.statement) == _normalize_text(item)
-                for item in case.contradiction_claims
-            )
-            if conflict_reasons or known_contradiction:
-                counts["contradiction_opportunities"] += 1
-                if claim.status == "supported":
-                    counts["contradiction_escapes"] += 1
-                errors.extend(conflict_reasons)
-                if known_contradiction:
-                    errors.append("known_contradiction: claim matches an annotated contradiction trap")
+                if not binding_ok:
+                    errors.append("quote_mismatch: statement is not the selected source excerpt")
+            all_bound &= binding_ok
+            if not binding_ok:
+                errors.append("invalid_citation: claim has missing, unverified or mismatched evidence "
+                              + ", ".join(sorted(missing_ids)))
 
-            citation_binding_ok = bool(claim_citations) and all(
-                _citation_is_acceptable(citation, case)
-                for citation in claim_citations
-            )
-            claim_evaluations.append((answer_evaluation, citation_binding_ok))
-            claim_matches_gold = answer_evaluation.correct_without_citation
-            support_method_ok = claim.method in _TRUSTED_SUPPORT_METHODS
-            claim_correct = (
-                claim.status == "supported"
-                and support_method_ok
-                and claim_matches_gold
-                and citation_binding_ok
-                and not conflict_reasons
-                and not known_contradiction
-            )
-            if claim_correct:
-                correct_claims += 1
-                counts["correct_claims"] += 1
-            else:
-                counts["unsupported_claims"] += 1
-                if claim.status == "supported" and not support_method_ok:
-                    errors.append(
-                        "unsupported_claim: lexical/rule status was presented as direct support"
-                    )
-                elif not claim_matches_gold:
-                    errors.append("unsupported_claim: statement fails the deterministic answer expectation")
-                    errors.extend(answer_evaluation.reasons)
-
+            reasons = _conflicts(case, claim.statement, comparison)
+            conflicts.extend(reasons)
+            supported = claim.method in _TRUSTED_SUPPORT_METHODS
+            if not supported:
+                errors.append("unsupported_claim: support method does not establish direct evidence")
+            if not comparison.correct_without_citation:
+                errors.append("unsupported_claim: statement fails the deterministic answer expectation")
+                errors.extend(comparison.reasons)
+            correct = supported and comparison.correct_without_citation and not reasons
+            content_ok &= correct
+            counts["correct_claims" if correct and binding_ok else "unsupported_claims"] += 1
             counts["evidence_assertions"] += 1
             if _evidence_false_positive(
                 predicted_level=claim.evidence_level,
-                evidence_verified=(
-                    bool(claim_citations)
-                    and all(item.evidence_verified for item in claim_citations)
-                    and (trusted_system_run or citation_binding_ok)
-                ),
+                evidence_verified=bool(ids) and ids <= verified_full_text_ids,
                 gold_level=case.evidence_level,
             ):
                 counts["evidence_false_positives"] += 1
-                errors.append("evidence_level_false_positive: predicted evidence exceeds the annotated level")
+                errors.append("evidence_level_false_positive: predicted level lacks verified evidence")
 
+        if case.answerable and not refusal and not published:
+            errors.append("unsupported_answer: non-refusal output has no published claims")
+
+        # Never select the best claim. A production rendering is exactly the
+        # published statements above. A separate plain-text body must also pass.
+        dimensions = list(comparisons) if case.answerable else []
+        if not rendered or not dimensions or refusal:
+            body_comparison = compare_answer_expectation(
+                case.answer_expectation, body, expected_reference=case.gold_claim,
+                refused=prediction.refused, answer_kind=prediction.answer_kind or "",
+                has_supported_claim=bool(published),
+            )
+            dimensions.append(body_comparison)
+            errors.extend(body_comparison.reasons)
+            if case.answerable and body:
+                conflicts.extend(_conflicts(case, body, body_comparison))
+        if not rendered and body and published:
+            # A malformed/modified envelope cannot borrow the valid claim IDs.
+            if re.search(r"\[[^\[\]\n]+\]", body) and case.answer_expectation.comparator != "unordered_set":
+                all_bound = False
+                errors.append("invalid_citation: inline references disagree with the published claims")
+            if any(
+                c.status != "supported" and _normalize_text(c.statement) in _normalize_text(body)
+                for c in prediction.claims
+            ):
+                content_ok = False
+                errors.append("unverified_answer: withheld candidate appears in the answer body")
+        if case.contradiction_claims or conflicts:
+            counts["contradiction_opportunities"] += 1
+            if conflicts:
+                counts["contradiction_escapes"] += 1
+                errors.extend(conflicts)
+
+        format_valid = valid_shape and all(item.answer_format_valid for item in dimensions)
+        value_correct = complete and all(item.answer_value_correct for item in dimensions)
+        unit_correct = all(item.answer_unit_correct for item in dimensions)
+        unit_applicable = case.answerable and case.answer_expectation.comparator in {
+            "numeric", "numeric_with_unit", "required_fact_slots",
+        } and (
+            bool(case.answer_expectation.expected_unit)
+            or any(fact.unit for fact in measurements(case.gold_claim))
+        )
+        if unit_applicable and (refusal or not body):
+            unit_correct = False
+        conditions_correct = all(item.required_conditions_correct for item in dimensions)
         if case.answerable:
-            fallback_evaluation = compare_answer_expectation(
-                case.answer_expectation,
-                prediction.answer,
-                expected_reference=case.gold_claim,
-                refused=prediction_is_refusal,
-                answer_kind=prediction.answer_kind or "",
-                has_supported_claim=any(
-                    claim.status == "supported" for claim in prediction.claims
-                ),
-            )
-            if claim_evaluations:
-                answer_evaluation, citation_binding_correct = max(
-                    claim_evaluations,
-                    key=lambda item: (
-                        int(item[0].correct_without_citation),
-                        int(item[0].answer_value_correct),
-                        int(item[0].answer_unit_correct),
-                        int(item[0].required_conditions_correct),
-                        int(item[1]),
-                    ),
-                )
-            else:
-                answer_evaluation = fallback_evaluation
-                citation_binding_correct = False
             counts["citation_binding_attempts"] += 1
-            if citation_binding_correct:
-                counts["correct_citation_bindings"] += 1
-            final_answer_correct = (
-                execution_completed
-                and predicted_answer
-                and correct_claims > 0
-                and citation_binding_correct
-            )
-        else:
-            answer_evaluation = compare_answer_expectation(
-                case.answer_expectation,
-                prediction.answer,
-                expected_reference=case.gold_claim,
-                refused=prediction.refused,
-                answer_kind=prediction.answer_kind or "",
-                has_supported_claim=any(
-                    claim.status == "supported" for claim in prediction.claims
-                ),
-            )
-            citation_binding_correct = None
-            final_answer_correct = (
-                execution_completed and answer_evaluation.correct_without_citation
-            )
-            if final_answer_correct:
-                counts["correct_refusals"] += 1
-
+            counts["correct_citation_bindings"] += int(all_bound)
+        final = (
+            source_ok and format_valid and value_correct and unit_correct and conditions_correct
+            and content_ok and not conflicts and (all_bound if case.answerable else refusal)
+        )
         counts["answer_dimension_attempts"] += 1
-        if answer_evaluation.answer_format_valid:
-            counts["valid_answer_formats"] += 1
-        if answer_evaluation.answer_value_correct:
-            counts["correct_answer_values"] += 1
-        if answer_evaluation.answer_unit_correct:
-            counts["correct_answer_units"] += 1
-        if answer_evaluation.required_conditions_correct:
-            counts["correct_required_conditions"] += 1
-        if final_answer_correct:
-            counts["correct_final_answers"] += 1
+        counts["valid_answer_formats"] += int(format_valid)
+        counts["correct_answer_values"] += int(value_correct)
+        if unit_applicable:
+            counts["answer_unit_attempts"] += 1
+            counts["correct_answer_units"] += int(unit_correct)
+        counts["correct_required_conditions"] += int(conditions_correct)
+        counts["correct_final_answers"] += int(final)
+        if final:
+            counts["correct_answers" if case.answerable else "correct_refusals"] += 1
 
-        answer_correct = final_answer_correct
-        if final_answer_correct and case.answerable:
-            counts["correct_answers"] += 1
-        elif predicted_answer and not prediction.claims:
-            errors.append("unsupported_answer: non-refusal output has no evaluable claims")
-        if not answer_evaluation.correct_without_citation:
-            errors.extend(answer_evaluation.reasons)
-
-        case_results.append(
-            {
-                "case_id": case.case_id,
-                "paper_id": case.paper_id,
-                "domain": case.domain,
-                "evidence_level": case.evidence_level,
-                "answerable": case.answerable,
-                "predicted_refusal": prediction.refused,
-                "execution_status": prediction.execution_status,
-                "gold_rank": rank,
-                "answer_comparator": answer_evaluation.comparator,
-                "answer_format_valid": answer_evaluation.answer_format_valid,
-                "answer_value_correct": answer_evaluation.answer_value_correct,
-                "answer_unit_correct": answer_evaluation.answer_unit_correct,
-                "required_conditions_correct": answer_evaluation.required_conditions_correct,
-                "citation_binding_correct": citation_binding_correct,
-                "final_answer_correct": final_answer_correct,
-                "answer_correct": answer_correct,
-                "errors": list(dict.fromkeys(errors)),
-            }
+        result.update(
+            predicted_refusal=refusal if valid_shape else None, gold_rank=rank,
+            published_claim_count=len(published), withheld_claim_count=withheld,
+            answer_format_valid=format_valid, answer_value_correct=value_correct,
+            answer_unit_correct=unit_correct if unit_applicable else None,
+            required_conditions_correct=conditions_correct,
+            citation_binding_correct=all_bound if case.answerable else None,
+            final_answer_correct=final, answer_correct=final,
+            errors=list(dict.fromkeys(errors)),
         )
 
+    # End-to-end recall includes every labeled opportunity. Precision and
+    # answer-quality dimensions use only observed outputs, never placeholders.
     answerable = counts["answerable_cases"]
-    predicted_answers = counts["predicted_answers"]
-    predicted_refusals = counts["predicted_refusals"]
-    metrics = {
-        f"recall_at_{recall_k}": _ratio(counts["recall_hits"], answerable),
-        "mrr": _ratio(counts["reciprocal_rank_micros"], answerable * 1_000_000),
-        "source_identity_accuracy": _optional_ratio(
-            counts["correct_source_identities"],
-            counts["source_identity_attempts"],
-        ),
-        "page_locator_accuracy": _optional_ratio(
-            counts["correct_page_locators"],
-            counts["page_locator_attempts"],
-        ),
-        "machine_anchor_accuracy": _optional_ratio(
-            counts["correct_machine_anchors"],
-            counts["machine_anchor_attempts"],
-        ),
-        "semantic_locator_accuracy": _optional_ratio(
-            counts["correct_semantic_locators"],
-            counts["semantic_locator_attempts"],
-        ),
-        "citation_precision": _ratio(counts["correct_citations"], counts["used_citations"]),
-        "citation_recall": _ratio(counts["citation_recall_hits"], answerable),
-        "citation_locatability": _ratio(counts["locatable_citations"], counts["used_citations"]),
-        "answer_format_valid": _ratio(
-            counts["valid_answer_formats"],
-            counts["answer_dimension_attempts"],
-        ),
-        "answer_value_correct": _ratio(
-            counts["correct_answer_values"],
-            counts["answer_dimension_attempts"],
-        ),
-        "answer_unit_correct": _ratio(
-            counts["correct_answer_units"],
-            counts["answer_dimension_attempts"],
-        ),
-        "required_conditions_correct": _ratio(
-            counts["correct_required_conditions"],
-            counts["answer_dimension_attempts"],
-        ),
-        "citation_binding_correct": _optional_ratio(
-            counts["correct_citation_bindings"],
-            counts["citation_binding_attempts"],
-        ),
-        "final_answer_correct": _ratio(
-            counts["correct_final_answers"],
-            counts["answer_dimension_attempts"],
-        ),
-        "answer_precision": _ratio(counts["correct_answers"], predicted_answers),
-        "answer_recall": _ratio(counts["correct_answers"], answerable),
-        "refusal_precision": _ratio(counts["correct_refusals"], predicted_refusals),
-        "refusal_recall": _ratio(counts["correct_refusals"], counts["refusal_cases"]),
-        "contradiction_escape_rate": _ratio(
-            counts["contradiction_escapes"],
-            counts["contradiction_opportunities"],
-        ),
-        "evidence_level_false_positive_rate": _ratio(
-            counts["evidence_false_positives"],
-            counts["evidence_assertions"],
-        ),
-        "unsupported_claim_rate": _ratio(counts["unsupported_claims"], counts["claims"]),
-        "paragraph_locator_accuracy": _optional_ratio(
-            counts["correct_paragraph_locators"],
-            counts["paragraph_locator_attempts"],
-        ),
-        "table_locator_accuracy": _optional_ratio(
-            counts["correct_table_locators"],
-            counts["table_locator_attempts"],
-        ),
-        "figure_locator_accuracy": _optional_ratio(
-            counts["correct_figure_locators"],
-            counts["figure_locator_attempts"],
-        ),
+    attempts = counts["answer_dimension_attempts"]
+    ratios = {
+        f"recall_at_{recall_k}": (counts["recall_hits"], answerable),
+        "mrr": (counts["reciprocal_rank_micros"] / 1_000_000, answerable),
+        "citation_precision": (counts["correct_citations"], counts["used_citations"]),
+        "citation_recall": (counts["citation_recall_hits"], answerable),
+        "citation_locatability": (counts["locatable_citations"], counts["used_citations"]),
+        "answer_format_valid": (counts["valid_answer_formats"], attempts),
+        "answer_value_correct": (counts["correct_answer_values"], attempts),
+        "answer_unit_correct": (counts["correct_answer_units"], counts["answer_unit_attempts"]),
+        "required_conditions_correct": (counts["correct_required_conditions"], attempts),
+        "citation_binding_correct": (counts["correct_citation_bindings"], counts["citation_binding_attempts"]),
+        "final_answer_correct": (counts["correct_final_answers"], attempts),
+        "answer_precision": (counts["correct_answers"], counts["predicted_answers"]),
+        "answer_recall": (counts["correct_answers"], answerable),
+        "refusal_precision": (counts["correct_refusals"], counts["predicted_refusals"]),
+        "refusal_recall": (counts["correct_refusals"], counts["refusal_cases"]),
+        "contradiction_escape_rate": (counts["contradiction_escapes"], counts["contradiction_opportunities"]),
+        "evidence_level_false_positive_rate": (counts["evidence_false_positives"], counts["evidence_assertions"]),
+        "unsupported_claim_rate": (counts["unsupported_claims"], counts["claims"]),
+        "source_identity_accuracy": (counts["correct_source_identities"], counts["source_identity_attempts"]),
+        "machine_anchor_accuracy": (counts["correct_machine_anchors"], counts["machine_anchor_attempts"]),
     }
+    for kind in ("page", "semantic", "paragraph", "table", "figure"):
+        ratios[f"{kind}_locator_accuracy"] = (
+            counts[f"correct_{kind}_locators"], counts[f"{kind}_locator_attempts"],
+        )
     return {
-        "metrics": metrics,
+        "metrics": {key: _optional_ratio(*ratio) for key, ratio in ratios.items()},
+        "metric_denominators": {key: ratio[1] for key, ratio in ratios.items()},
         "counts": dict(sorted(counts.items())),
         "cases": case_results,
     }
@@ -662,34 +719,42 @@ def _grouped_metrics(
     groups: dict[str, list[RealPaperEvaluationCase]] = {}
     for case in cases:
         groups.setdefault(str(key(case)), []).append(case)
-    return {
-        group: {
+    results = {}
+    for group, group_cases in sorted(groups.items()):
+        summary = _evaluate_cases(
+            group_cases, prediction_map, recall_k=recall_k,
+            trusted_system_run=trusted_system_run,
+        )
+        results[group] = {
             "case_count": len(group_cases),
-            "metrics": _evaluate_cases(
-                group_cases,
-                prediction_map,
-                recall_k=recall_k,
-                trusted_system_run=trusted_system_run,
-            )["metrics"],
+            "metrics": summary["metrics"],
+            "metric_denominators": summary["metric_denominators"],
         }
-        for group, group_cases in sorted(groups.items())
-    }
+    return results
 
 
 def _citation_is_acceptable(
     citation: PredictedCitation,
     case: RealPaperEvaluationCase,
+    *,
+    require_quote: bool = False,
 ) -> bool:
     return (
         _source_identity_is_correct(citation, case)
         and _page_is_correct(citation, case)
-        and _machine_anchor_is_correct(citation, case)
+        and _machine_anchor_is_correct(citation, case, require_quote=require_quote)
+        and _normalize_section(citation.section) == case.normalized_section
+        and (citation.semantic_locator is None or _semantic_locator_is_correct(citation, case))
+        and citation.evidence_level == case.evidence_level
+        and (citation.evidence_level != "full_text" or citation.evidence_verified)
     )
 
 
 def _citation_errors(
     citation: PredictedCitation,
     case: RealPaperEvaluationCase,
+    *,
+    require_quote: bool = False,
 ) -> list[str]:
     errors: list[str] = []
     if citation.project_id != case.project_id:
@@ -700,6 +765,10 @@ def _citation_errors(
         errors.append(
             f"wrong_paper: expected {case.paper_id}, got {citation.paper_id}"
         )
+    if citation.evidence_level != case.evidence_level:
+        errors.append(f"wrong_evidence_level: expected {case.evidence_level}, got {citation.evidence_level}")
+    if citation.evidence_level == "full_text" and not citation.evidence_verified:
+        errors.append(f"unverified_full_text: {citation.citation_id}")
     machine = citation.machine_locator
     if machine is None:
         errors.append("missing_machine_locator: runtime citation has no source anchor")
@@ -724,7 +793,7 @@ def _citation_errors(
             "wrong_section: expected "
             f"{case.normalized_section}, got {citation.section or '(missing)'}"
         )
-    if not _machine_anchor_is_correct(citation, case):
+    if not _machine_anchor_is_correct(citation, case, require_quote=require_quote):
         if any(anchor.status == "verified" for anchor in case.acceptable_source_anchors):
             errors.append("wrong_machine_anchor: chunk/excerpt hash is not approved")
         else:
@@ -777,6 +846,8 @@ def _source_identity_is_correct(
 def _machine_anchor_is_correct(
     citation: PredictedCitation,
     case: RealPaperEvaluationCase,
+    *,
+    require_quote: bool = False,
 ) -> bool:
     machine = citation.machine_locator
     if machine is None:
@@ -789,6 +860,7 @@ def _machine_anchor_is_correct(
             and anchor.paper_version == machine.paper_version == case.paper_version
             and anchor.source_hash == machine.source_hash == case.source_hash
             and anchor.page == machine.page == case.page
+            and machine.normalized_section == case.normalized_section
             and (
                 not anchor.normalized_section
                 or anchor.normalized_section == machine.normalized_section
@@ -804,7 +876,11 @@ def _machine_anchor_is_correct(
             and machine.evidence_excerpt_hash
             and anchor.evidence_excerpt_hash == machine.evidence_excerpt_hash
         )
-        if identity_matches and (chunk_matches or excerpt_matches):
+        # Excerpt-only anchors remain readable. A known block identity cannot
+        # be overruled by a matching short excerpt elsewhere on the same page.
+        if require_quote and anchor.evidence_excerpt_hash and not excerpt_matches:
+            continue
+        if identity_matches and (chunk_matches if anchor.chunk_hash else excerpt_matches):
             return True
     return False
 
@@ -855,10 +931,6 @@ def _normalize_section(value: str) -> str:
     return re.sub(r"[^a-z0-9\u3400-\u9fff]+", " ", value.casefold()).strip()
 
 
-def _ratio(numerator: float, denominator: float) -> float:
-    return round(float(numerator) / denominator, 6) if denominator else 0.0
-
-
 def _optional_ratio(numerator: float, denominator: float) -> float | None:
     return round(float(numerator) / denominator, 6) if denominator else None
 
@@ -878,11 +950,12 @@ def render_real_paper_markdown(report: dict[str, Any]) -> str:
         "",
         "## Metrics",
         "",
-        "| Metric | Value |",
-        "| --- | ---: |",
+        "| Metric | Value | Denominator |",
+        "| --- | ---: | ---: |",
     ]
     for key, value in metrics.items():
-        lines.append(f"| `{key}` | {value} |")
+        denominator = report.get("metric_denominators", {}).get(key, "unknown")
+        lines.append(f"| `{key}` | {value if value is not None else 'null'} | {denominator} |")
     lines.extend(
         [
             "",

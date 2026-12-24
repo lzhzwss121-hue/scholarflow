@@ -64,6 +64,8 @@ npm run eval:rag:dataset -- split-check \
 
 Schema correctness alone never upgrades a case. If a PDF is absent, version/hash differs, a page is missing, an excerpt cannot be found, or a refusal probe finds direct support, the candidate remains non-metric and the error is reported.
 
+Start generated candidates with a pending anchor and an empty chunk hash. The validator uses the production parser and chunker, locates the excerpt within the requested page and section, and checks even prefilled anchors. Ambiguous matches are not approved. The excerpt must independently support the label and expectation in the question's scope. For refusal cases, a missing search phrase alone is insufficient: require explicit, scoped non-reporting evidence and check the parsed text for counterexamples. These checks are conservative and cannot prove absence in unparsed figures or scans.
+
 ## Offline prediction and evaluation
 
 The standard command can validate local resources, write a temporary validated dataset, run PDF parsing, chunk/FTS ingestion, retrieval and the real RAG answer service, then score only `offline_system_run` predictions:
@@ -93,6 +95,8 @@ SCHOLARFLOW_DB_PATH=/private/tmp/scholarflow-rag-eval-2.sqlite3 \
 
 Without local resources, `development_benchmark` reports `blocked_missing_resources`. An empty optional expert file reports `not_configured`. Neither condition erases or blocks the completed constructed fixture section.
 
+In v4 reports, inspect `source_validation` and `validation_coverage` before `execution_coverage`. Validated cases partition into missing, blocked, failed and executed; executed outputs partition into nonempty answers, refusals and invalid outputs. `scoring_status` tracks scoring, not answer quality. No executed outputs means no final-answer score. Check each metric's denominator: end-to-end retrieval recall counts all answerable opportunities, whereas final correctness counts observed outputs. Each prediction run uses a fresh workspace. See the [synthetic CLI example](../../docs/phase-04/synthetic/rag-evaluation.md).
+
 ## Coverage target
 
 The 50–100 case goal should cover main-text facts, numerical values and units, tables, figures/captions, equations, experiment setup, datasets/metrics, conditional limitations, paper versions, supplemental material, `no_reliable_hit`, refusal and conflicting sources. Coverage output reports the actual count, for example `validated 18/50`; generated candidates are never counted as validated.
@@ -103,10 +107,14 @@ Runtime `machine_locator` binds paper, source hash/version, page, normalized sec
 
 Evaluation reports source identity, page, machine anchor and semantic locator separately. Runtime `citation_id` is not treated as a stable cross-version gold identifier. Semantic accuracy is `null` when the system made no semantic-locator attempt.
 
+The verified chunk hash identifies the containing chunk; the excerpt hash identifies the actual normalized quote. Do not substitute one for the other. The runtime gets neither the expected quote nor the approved anchor from the evaluator.
+
 ## Deterministic answer expectations
 
 New cases should define `answer_expectation` with one of `exact`, `normalized_text`, `numeric`, `numeric_with_unit`, `boolean`, `categorical`, `unordered_set`, `required_fact_slots`, or `refusal`. Numeric comparators preserve sign and magnitude; unit-aware comparison distinguishes percent from percentage points and reports value and unit independently. Required/forbidden terms and negation consistency are deterministic condition gates. A content match never bypasses citation binding when computing `final_answer_correct`.
 
 Legacy `expected_answer`/`answer_comparator` records remain readable. A case with only `gold_claim` maps to `normalized_text`; this compatibility behavior is less expressive and may reject otherwise reasonable paraphrases, so it should not be used for new validated cases.
+
+Bind each number to its own unit, metric and conditions before applying tolerance. A correct statement cannot mask an incorrect published statement. Check the displayed answer against published claims and their citations; withheld candidates are not published claims.
 
 See [`annotation-guide.md`](annotation-guide.md) only if the optional expert-review workflow is needed.
