@@ -19,9 +19,33 @@
     },
     "description": {"type": "string", "minLength": 1, "maxLength": 3000},
     "target_case_count": {"type": "integer", "minimum": 50, "maximum": 100},
+    "generation": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["rule_version", "split_seed", "manifest_digest", "resources", "excluded"],
+      "properties": {
+        "rule_version": {"const": "paragraph.v1"},
+        "split_seed": {"const": "real-paper.v1"},
+        "manifest_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "resources": {"type": "array", "items": {"$ref": "#/$defs/generationResource"}},
+        "excluded": {"$ref": "#/$defs/exclusionCounts"}
+      }
+    },
     "cases": {"type": "array", "items": {"$ref": "#/$defs/case"}}
   },
   "$defs": {
+    "exclusionCounts": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 0}},
+    "generationResource": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["paper_id", "status", "discovered", "excluded"],
+      "properties": {
+        "paper_id": {"type": "string"},
+        "status": {"type": "string"},
+        "discovered": {"type": "integer", "minimum": 0},
+        "excluded": {"$ref": "#/$defs/exclusionCounts"}
+      }
+    },
     "locator": {
       "type": "object",
       "additionalProperties": false,
@@ -125,13 +149,15 @@
     },
     "evidenceType": {"enum": ["metadata", "abstract", "main_text", "table", "figure", "equation", "supplemental_material"]},
     "evidenceLevel": {"enum": ["metadata_only", "abstract_only", "supplemental_text", "full_text"]},
-    "caseType": {"enum": ["answerable", "refusal", "metadata_insufficient", "abstract_insufficient", "table", "figure_caption", "equation", "experiment_setup", "dataset_metric", "numeric_unit_condition", "correlation_causality", "supplemental_material", "version_conflict", "no_reliable_hit"]},
+    "caseType": {"enum": ["answerable", "refusal", "metadata_insufficient", "abstract_insufficient", "table", "figure_caption", "equation", "experiment_setup", "dataset_metric", "numeric_unit_condition", "correlation_causality", "supplemental_material", "version_conflict", "no_reliable_hit", "body_fact", "comparison", "limitation", "counterexample"]},
     "case": {
       "type": "object",
       "additionalProperties": false,
       "required": ["case_id", "project_id", "paper_id", "title", "paper_version", "source_url", "source_hash", "source_page_count", "domain", "question", "answerability", "gold_claim", "evidence_type", "evidence_level", "evidence_excerpt", "evidence_locator", "page", "normalized_section", "evidence_excerpt_hash", "semantic_locator", "acceptable_source_anchors", "acceptable_citations", "direct_support_found", "contradiction_notes", "contradiction_claims", "version_notes", "split", "case_types"],
       "properties": {
         "case_id": {"type": "string", "minLength": 1, "maxLength": 200},
+        "work_id": {"type": "string", "maxLength": 300},
+        "generation_rule": {"type": "string", "maxLength": 100},
         "project_id": {"type": "string", "minLength": 1, "maxLength": 200},
         "paper_id": {"type": "string", "minLength": 1, "maxLength": 200},
         "title": {"type": "string", "minLength": 1, "maxLength": 1000},

@@ -10,11 +10,13 @@ import tempfile
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator, Literal
+from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from scholarflow_api.database import get_connection, init_db, utc_now
 from scholarflow_api.full_text import parse_pdf_bytes
+from scholarflow_api.gap_identity import paper_aliases, paper_version
 from scholarflow_api.rag_context import complete_quote_span
 from scholarflow_api.rag_index import chunk_checksum, index_paper_full_text
 from scholarflow_api.real_paper_evaluation import (
@@ -28,13 +30,15 @@ from scholarflow_api.real_paper_evaluation import (
 )
 from scholarflow_api.real_paper_dataset import (
     MachineLocator,
+    RealPaperDataset,
     evidence_excerpt_checksum,
     normalize_section,
+    validate_development_sources,
 )
 from scholarflow_api.schemas import RagAnswerRequest
 
 
-RUNNER_VERSION = "real_paper_prediction_runner.v3"
+RUNNER_VERSION = "real_paper_prediction_runner.v4"
 RAG_SERVICE_NAME = "rag_service.create_project_rag_answer"
 
 # These labels may be loaded later by the evaluator, but they are deliberately
@@ -50,6 +54,14 @@ FORBIDDEN_GOLD_FIELDS = frozenset(
         "acceptable_source_anchors",
         "expected_refusal",
         "answerability",
+        "answerable",
+        "generation",
+        "generation_rule",
+        "case_types",
+        "domain",
+        "split",
+        "work_id",
+        "aliases",
         "evidence_type",
         "evidence_level",
         "evidence_excerpt",
@@ -138,6 +150,10 @@ class RealPaperResource(StrictModel):
     doi: str = Field(default="", max_length=300)
     arxiv_id: str = Field(default="", max_length=200)
     openalex_id: str = Field(default="", max_length=300)
+    # Optional offline grouping information; never insert these fields into RAG.
+    domain: str = Field(default="", max_length=200)
+    work_id: str = Field(default="", max_length=300)
+    aliases: list[str] = Field(default_factory=list, max_length=100)
     version: str = Field(min_length=1, max_length=200)
     source_url: str = Field(min_length=1, max_length=2000)
     local_path: str = Field(default="", max_length=4000)
@@ -172,6 +188,49 @@ class CaseBlockedError(RuntimeError):
     pass
 
 
+def validate_resource_identity(resource: RealPaperResource) -> None:
+    """Check a fixed manifest's public identity without fetching the source URL."""
+    if not all(value.strip() for value in (resource.paper_id, resource.title, resource.version)):
+        raise CaseBlockedError("A fixed paper_id, title and version are required.")
+    identities = set()
+    versions = set()
+    for field in ("doi", "arxiv_id", "openalex_id", "url"):
+        value = resource.source_url if field == "url" else getattr(resource, field)
+        if not value:
+            continue
+        if field == "url" or "://" in value:
+            try:
+                url = urlsplit(value)
+                if (url.scheme not in {"https", "http"} or not url.hostname
+                        or url.username is not None or url.query or url.fragment):
+                    raise ValueError
+            except ValueError:
+                raise CaseBlockedError(
+                    "A fixed public source URL without credentials or query is required."
+                ) from None
+        candidate = {field: value}
+        aliases = paper_aliases(candidate)
+        if not aliases and field != "url":
+            raise CaseBlockedError(f"Invalid fixed {field} identity.")
+        identities.update(aliases)
+        if version := paper_version(candidate):
+            versions.add(version)
+
+    # A manifest version can be an edition name, a bare vN or a complete arXiv ID.
+    edition = resource.version.strip().lower()
+    if re.fullmatch(r"v[1-9]\d*", edition):
+        versions.add(edition)
+    elif any(key.startswith("arxiv:") for key in identities):
+        versioned = {"arxiv_id": edition}
+        identities.update(paper_aliases(versioned))
+        if version := paper_version(versioned):
+            versions.add(version)
+    if len({key.partition(":")[0] for key in identities}) != len(identities):
+        raise CaseBlockedError("Conflicting fixed work identifiers or source URL.")
+    if len(versions) > 1:
+        raise CaseBlockedError("Conflicting fixed paper version and source URL.")
+
+
 def load_runtime_cases(path: Path) -> RuntimeEvaluationDataset:
     """Load only fields allowed to cross the evaluation/runtime boundary.
 
@@ -180,7 +239,10 @@ def load_runtime_cases(path: Path) -> RuntimeEvaluationDataset:
     object later passed to ingestion, retrieval, or answer services.
     """
 
-    raw = json.loads(path.read_text(encoding="utf-8"))
+    return _project_runtime_cases(json.loads(path.read_text(encoding="utf-8")))
+
+
+def _project_runtime_cases(raw: dict[str, Any]) -> RuntimeEvaluationDataset:
     raw_cases = raw.get("cases") if isinstance(raw, dict) else None
     if not isinstance(raw_cases, list):
         raise ValueError("real-paper cases must contain a cases array")
@@ -214,6 +276,24 @@ def real_paper_resource_json_schema() -> dict[str, Any]:
     return RealPaperResourceManifest.model_json_schema()
 
 
+def _prediction_inputs(
+    cases_path: Path, resources_path: Path,
+) -> tuple[RuntimeEvaluationDataset, dict[str, str]]:
+    """Recheck claimed approvals before any ingestion. Never promote a candidate here."""
+    raw = json.loads(cases_path.read_text(encoding="utf-8"))
+    projected = _project_runtime_cases(raw)
+    if projected.evaluation_tier != "development_benchmark":
+        return projected, {}
+    # Validate and project the very same snapshot. Return only failure codes,
+    # never source matches, label values, excerpts or refusal probe details.
+    _, report = validate_development_sources(RealPaperDataset.model_validate(raw), resources_path)
+    outcomes = {row["case_id"]: row["outcome"] for row in report["case_results"]}
+    return projected, {
+        case.case_id: outcomes.get(case.case_id, "not_validated")
+        for case in projected.cases if outcomes.get(case.case_id) != "validated"
+    }
+
+
 def run_real_paper_predictions(
     *,
     cases_path: Path,
@@ -224,22 +304,39 @@ def run_real_paper_predictions(
     min_score: float = 0.18,
 ) -> RealPaperPredictionSet:
     output = _require_private_tmp_path(output_path, label="prediction output")
+    if output_path.is_symlink() or output in {cases_path.resolve(), resources_path.resolve()}:
+        raise ValueError("prediction output cannot replace an input or a symbolic link")
     run_root = _require_private_tmp_path(
         work_dir or output.parent / f"{output.stem}-work",
         label="prediction work directory",
     )
-    runtime_dataset = load_runtime_cases(cases_path)
+    runtime_dataset, blocked = _prediction_inputs(cases_path, resources_path)
     manifest = load_resource_manifest(resources_path)
+    mode = "x"
+    if output.exists():
+        # The legacy Python harness reuses its own predictions file. CLI runs
+        # and development datasets always require a fresh output.
+        if (runtime_dataset.evaluation_tier != "real_paper_unreviewed"
+                or not output.is_file() or output.stat().st_nlink != 1):
+            raise ValueError("prediction output must be an unused file")
+        try:
+            RealPaperPredictionSet.model_validate_json(output.read_bytes())
+        except (ValueError, OSError):
+            raise ValueError("prediction output cannot replace unrelated files") from None
+        mode = "w"
     resources = {resource.paper_id: resource for resource in manifest.resources}
     run_root.mkdir(parents=True, exist_ok=True)
     run_root = Path(tempfile.mkdtemp(prefix="run-", dir=run_root))
 
     predictions: list[RealPaperCasePrediction] = []
+    # Manifest paper IDs are unique. Cache only pinned production text for this
+    # invocation; every question still gets a fresh SQLite index and RAG call.
+    texts: dict[str, str] = {}
     for case in runtime_dataset.cases:
         isolation_id = _isolation_id(runtime_dataset.dataset_id, case.case_id)
         database_path = run_root / f"{isolation_id}.sqlite3"
         resource = resources.get(case.paper_id)
-        source_identity = _declared_source_identity(resource) if resource else None
+        source_identity = None
         runtime_metadata = PredictionRuntimeMetadata(
             runner_version=RUNNER_VERSION,
             rag_service=RAG_SERVICE_NAME,
@@ -248,16 +345,23 @@ def run_real_paper_predictions(
             external_data_transfer=False,
         )
         try:
+            if case.case_id in blocked:
+                raise CaseBlockedError(f"Fixed source validation failed: {blocked[case.case_id]}.")
             if resource is None:
                 raise CaseBlockedError(
-                    f"No fixed offline resource exists for paper_id {case.paper_id}; "
+                    "No fixed offline resource exists for this paper; "
                     "schema fixtures and network fallback are forbidden."
                 )
+            validate_resource_identity(resource)
+            _validate_case_resource_identity(case, resource)
+            source_identity = _declared_source_identity(resource)
+            if case.paper_id not in texts:
+                pdf_path = _resolve_resource_path(resource, resources_path, manifest.cache_root)
+                texts[case.paper_id] = _verified_pdf_text(pdf_path, source_identity)
             prediction = _run_case(
                 case=case,
-                resource=resource,
-                manifest_path=resources_path,
-                manifest=manifest,
+                source_identity=source_identity,
+                text=texts[case.paper_id],
                 database_path=database_path,
                 isolation_id=isolation_id,
                 top_k=top_k,
@@ -277,7 +381,7 @@ def run_real_paper_predictions(
             prediction = _failed_prediction(
                 case=case,
                 execution_status="error",
-                error=f"{type(error).__name__}: {error}",
+                error=f"{type(error).__name__}: offline ingestion or RAG execution failed.",
                 source_identity=source_identity,
                 runtime_metadata=runtime_metadata.model_copy(
                     update={"ingestion_status": "error"}
@@ -289,10 +393,8 @@ def run_real_paper_predictions(
         "runner_version": RUNNER_VERSION,
         "dataset": runtime_dataset.model_dump(mode="json"),
         "resources": [
-            _declared_source_identity(resources.get(case.paper_id)).model_dump(mode="json")
-            if resources.get(case.paper_id)
-            else {"paper_id": case.paper_id, "missing": True}
-            for case in runtime_dataset.cases
+            prediction.source_identity.model_dump(mode="json") if prediction.source_identity else None
+            for prediction in predictions
         ],
     }
     fingerprint = hashlib.sha256(
@@ -306,35 +408,19 @@ def run_real_paper_predictions(
         cases=predictions,
     )
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(
-        json.dumps(
-            prediction_set.model_dump(mode="json"),
-            ensure_ascii=False,
-            indent=2,
-            sort_keys=True,
-        )
-        + "\n",
-        encoding="utf-8",
-    )
+    with output.open(mode, encoding="utf-8") as stream:
+        json.dump(prediction_set.model_dump(mode="json"), stream, ensure_ascii=False, indent=2, sort_keys=True)
+        stream.write("\n")
     return prediction_set
 
 
-def _run_case(
-    *,
-    case: RuntimeEvaluationCase,
-    resource: RealPaperResource,
-    manifest_path: Path,
-    manifest: RealPaperResourceManifest,
-    database_path: Path,
-    isolation_id: str,
-    top_k: int,
-    min_score: float,
-) -> RealPaperCasePrediction:
-    _validate_case_resource_identity(case, resource)
-    pdf_path = _resolve_resource_path(resource, manifest_path, manifest.cache_root)
-    if not pdf_path.is_file():
-        raise CaseBlockedError("Fixed local PDF resource is missing; offline fallback is forbidden.")
-    payload = pdf_path.read_bytes()
+def _verified_pdf_text(pdf_path: Path, resource: PredictionSourceIdentity) -> str:
+    try:
+        if not pdf_path.is_file():
+            raise CaseBlockedError("Fixed local PDF resource is missing; offline fallback is forbidden.")
+        payload = pdf_path.read_bytes()
+    except OSError as error:
+        raise CaseBlockedError("Fixed local PDF is missing or unreadable.") from error
     actual_hash = hashlib.sha256(payload).hexdigest()
     if actual_hash != resource.sha256.lower():
         raise CaseBlockedError(
@@ -354,10 +440,20 @@ def _run_case(
         raise CaseBlockedError("The production parser did not cover the declared PDF page count.")
     qualification = extracted.evidence_qualification()
     if qualification.level != "full_text" or not qualification.verified:
-        detail = extracted.error or qualification.reason
-        raise CaseBlockedError(
-            "Local PDF did not qualify as verified full_text: " + detail
-        )
+        raise CaseBlockedError("Local PDF did not qualify as verified full_text.")
+    return extracted.text
+
+
+def _run_case(
+    *,
+    case: RuntimeEvaluationCase,
+    source_identity: PredictionSourceIdentity,
+    text: str,
+    database_path: Path,
+    isolation_id: str,
+    top_k: int,
+    min_score: float,
+) -> RealPaperCasePrediction:
     if database_path.exists():
         raise CaseBlockedError("Isolated case database already exists; refusing stale state reuse.")
 
@@ -365,12 +461,12 @@ def _run_case(
         init_db()
         now = utc_now()
         with get_connection() as connection:
-            _insert_runtime_project_and_paper(connection, case, resource, now)
+            _insert_runtime_project_and_paper(connection, case, source_identity, now)
             chunks = index_paper_full_text(
                 connection,
                 project_id=case.project_id,
                 paper_id=case.paper_id,
-                text=extracted.text,
+                text=text,
                 source_origin="user_uploaded_pdf",
                 now=now,
                 evidence_verified=True,
@@ -406,17 +502,6 @@ def _run_case(
             ),
         ).model_dump(mode="json")
 
-    source_identity = PredictionSourceIdentity(
-        paper_id=resource.paper_id,
-        doi=resource.doi,
-        arxiv_id=resource.arxiv_id,
-        openalex_id=resource.openalex_id,
-        version=resource.version,
-        source_url=resource.source_url,
-        sha256=actual_hash,
-        page_count=actual_page_count,
-        resource_identifier=resource.cache_identifier or f"sha256:{actual_hash}",
-    )
     return _normalize_rag_response(
         case=case,
         response=response,
@@ -642,10 +727,8 @@ def _resolve_resource_path(
 
 
 def _declared_source_identity(
-    resource: RealPaperResource | None,
-) -> PredictionSourceIdentity | None:
-    if resource is None:
-        return None
+    resource: RealPaperResource,
+) -> PredictionSourceIdentity:
     return PredictionSourceIdentity(
         paper_id=resource.paper_id,
         doi=resource.doi,
@@ -655,7 +738,7 @@ def _declared_source_identity(
         source_url=resource.source_url,
         sha256=resource.sha256.lower(),
         page_count=resource.page_count,
-        resource_identifier=resource.cache_identifier or f"sha256:{resource.sha256.lower()}",
+        resource_identifier=f"sha256:{resource.sha256.lower()}",
     )
 
 
@@ -666,13 +749,13 @@ def _pdf_page_count(payload: bytes) -> int:
         reader = PdfReader(io.BytesIO(payload), strict=False)
         return len(reader.pages)
     except Exception as error:
-        raise CaseBlockedError(f"Unable to inspect fixed PDF page count: {error}") from error
+        raise CaseBlockedError("Unable to inspect fixed PDF page count.") from error
 
 
 def _insert_runtime_project_and_paper(
     connection,
     case: RuntimeEvaluationCase,
-    resource: RealPaperResource,
+    resource: PredictionSourceIdentity,
     now: str,
 ) -> None:
     connection.execute(
@@ -771,14 +854,25 @@ def main() -> None:
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--min-score", type=float, default=0.18)
     args = parser.parse_args()
-    predictions = run_real_paper_predictions(
-        cases_path=args.cases,
-        resources_path=args.resources,
-        output_path=args.output,
-        work_dir=args.work_dir,
-        top_k=args.top_k,
-        min_score=args.min_score,
-    )
+    if not args.resources.is_file():
+        raise SystemExit("Fixed local resource manifest is missing; no predictions were run.")
+    if args.output.is_symlink() or args.output.exists():
+        raise SystemExit("Prediction output must be an unused file under /private/tmp.")
+    try:
+        predictions = run_real_paper_predictions(
+            cases_path=args.cases,
+            resources_path=args.resources,
+            output_path=args.output,
+            work_dir=args.work_dir,
+            top_k=args.top_k,
+            min_score=args.min_score,
+        )
+    except (OSError, ValueError) as error:
+        # JSON validation errors can contain labels, private paths or credentials.
+        raise SystemExit(
+            f"Offline prediction failed ({type(error).__name__}). "
+            "Check the validated cases, fixed resource manifest and /private/tmp output."
+        ) from None
     counts: dict[str, int] = {}
     for case in predictions.cases:
         counts[case.execution_status] = counts.get(case.execution_status, 0) + 1

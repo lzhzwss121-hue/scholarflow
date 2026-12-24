@@ -400,18 +400,7 @@
         "equation": "",
         "supplementary": false
       },
-      "acceptable_source_anchors": [
-        {
-          "paper_id": "arxiv-2103.00020",
-          "paper_version": "2103.00020v1",
-          "source_hash": "6478b6e571a7d6fcd846d8ef77bfd60c285f1986abb8f475eedc43de403074f5",
-          "page": 1,
-          "normalized_section": "abstract",
-          "chunk_hash": "",
-          "evidence_excerpt_hash": "",
-          "status": "pending"
-        }
-      ],
+      "acceptable_source_anchors": [],
       "acceptable_citations": [],
       "direct_support_found": false,
       "contradiction_notes": [
@@ -421,7 +410,7 @@
       "contradiction_claims": [
         "Natural-language supervision causes higher accuracy on every downstream dataset."
       ],
-      "version_notes": "Draft refusal decision is tied to arXiv version 2103.00020v1; it still requires two independent full-paper checks.",
+      "version_notes": "The abstract is a scope hint only. Validation requires explicit in-scope non-reporting and a full-document conflict check on 2103.00020v1.",
       "annotator_a_result": null,
       "annotator_b_result": null,
       "disagreement_fields": [],

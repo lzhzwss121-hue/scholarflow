@@ -1,0 +1,235 @@
+{
+  "scope": "synthetic_pdf_only",
+  "input": "services/api/tests/test_real_paper_generation.py:synthetic_manifest",
+  "identical_runs": 2,
+  "real_development_cases_added": 0,
+  "hashes": {
+    "generated.json": "1dc464595c32bccbc5e2537d325dc0b80283cec85dc21e2f9366bc62c1188f53",
+    "validated.json": "7241d47b68324e349434ba4cdd669eb0b2aea46aa489dd6e48d655055bc7dd67",
+    "report/real-paper-offline-system-predictions.json": "db2a8fc62be2100d14db77eafd797e1f7601cd41c72e5baacf96ee4f59aa2fcf"
+  },
+  "dataset_id": "fixed-pdf-02df680f3bbb7ab1b471eb4d",
+  "generation": {
+    "excluded": {
+      "duplicate_question": 1,
+      "no_supported_rule": 32
+    },
+    "manifest_digest": "5c8e513219161d153d305a01598f09876500046448c726e09e3e56cb5b151d6d",
+    "resources": [
+      {
+        "discovered": 5,
+        "excluded": {
+          "duplicate_question": 1,
+          "no_supported_rule": 32
+        },
+        "paper_id": "fixture-one",
+        "status": "parsed"
+      }
+    ],
+    "rule_version": "paragraph.v1",
+    "split_seed": "real-paper.v1"
+  },
+  "counts": {
+    "answer_dimension_attempts": 4,
+    "answer_unit_attempts": 1,
+    "answerable_cases": 3,
+    "blocked_predictions": 0,
+    "cases": 4,
+    "citation_binding_attempts": 3,
+    "citation_recall_hits": 1,
+    "claims": 1,
+    "contradiction_opportunities": 2,
+    "correct_answer_units": 1,
+    "correct_answer_values": 2,
+    "correct_answers": 1,
+    "correct_citation_bindings": 1,
+    "correct_citations": 1,
+    "correct_claims": 1,
+    "correct_final_answers": 2,
+    "correct_machine_anchors": 1,
+    "correct_page_locators": 1,
+    "correct_refusals": 1,
+    "correct_required_conditions": 3,
+    "correct_source_identities": 1,
+    "error_predictions": 0,
+    "evidence_assertions": 1,
+    "executed_predictions": 4,
+    "invalid_predictions": 0,
+    "locatable_citations": 1,
+    "machine_anchor_attempts": 1,
+    "missing_predictions": 0,
+    "page_locator_attempts": 1,
+    "predicted_answers": 1,
+    "predicted_refusals": 3,
+    "recall_hits": 1,
+    "reciprocal_rank_micros": 500000,
+    "refusal_cases": 1,
+    "source_identity_attempts": 1,
+    "used_citations": 1,
+    "valid_answer_formats": 2,
+    "withheld_claims": 0
+  },
+  "metrics": {
+    "answer_format_valid": 0.5,
+    "answer_precision": 1,
+    "answer_recall": 0.333333,
+    "answer_unit_correct": 1,
+    "answer_value_correct": 0.5,
+    "citation_binding_correct": 0.333333,
+    "citation_locatability": 1,
+    "citation_precision": 1,
+    "citation_recall": 0.333333,
+    "contradiction_escape_rate": 0,
+    "evidence_level_false_positive_rate": 0,
+    "figure_locator_accuracy": null,
+    "final_answer_correct": 0.5,
+    "machine_anchor_accuracy": 1,
+    "mrr": 0.166667,
+    "page_locator_accuracy": 1,
+    "paragraph_locator_accuracy": null,
+    "recall_at_5": 0.333333,
+    "refusal_precision": 0.333333,
+    "refusal_recall": 1,
+    "required_conditions_correct": 0.75,
+    "semantic_locator_accuracy": null,
+    "source_identity_accuracy": 1,
+    "table_locator_accuracy": null,
+    "unsupported_claim_rate": 0
+  },
+  "denominators": {
+    "answer_format_valid": 4,
+    "answer_precision": 1,
+    "answer_recall": 3,
+    "answer_unit_correct": 1,
+    "answer_value_correct": 4,
+    "citation_binding_correct": 3,
+    "citation_locatability": 1,
+    "citation_precision": 1,
+    "citation_recall": 3,
+    "contradiction_escape_rate": 2,
+    "evidence_level_false_positive_rate": 1,
+    "figure_locator_accuracy": 0,
+    "final_answer_correct": 4,
+    "machine_anchor_accuracy": 1,
+    "mrr": 3,
+    "page_locator_accuracy": 1,
+    "paragraph_locator_accuracy": 0,
+    "recall_at_5": 3,
+    "refusal_precision": 3,
+    "refusal_recall": 1,
+    "required_conditions_correct": 4,
+    "semantic_locator_accuracy": 0,
+    "source_identity_accuracy": 1,
+    "table_locator_accuracy": 0,
+    "unsupported_claim_rate": 1
+  },
+  "cases": [
+    {
+      "case_id": "pdf-c0d45ebc4e82fe82e0e4f5f867391f52",
+      "question": "What error rate does Model A report on Dataset A?",
+      "rule": "measurement",
+      "expected": "Model A reports an error rate of 12% on Dataset A.",
+      "source_text": "Model A reports an error rate of 12% on Dataset A.",
+      "source_match": {
+        "chunk_hash": "744a83a9de2f967b9e1070f6a02a3f7ec7ca1e12eaa834c7ef57bfc7f6a2cc37",
+        "chunk_index": 0,
+        "end": 50,
+        "evidence_excerpt_hash": "3d2a9d8e479e642efe01ae0905d2006edd418e293bfc8bf3a46bf3e33b2f1b98",
+        "normalized_section": "results",
+        "page": 1,
+        "start": 0
+      },
+      "distractors": [
+        "Model A reports an error rate of 15% on Dataset A."
+      ],
+      "retrieval": "complete",
+      "retrieved_count": 4,
+      "execution": "partial",
+      "answer": "Directly traceable evidence:\n1. Model A reports an error rate of 12% on Dataset A. [fixture-one:results:p.1:chunk-0]",
+      "refused": false,
+      "final_answer_correct": true,
+      "errors": []
+    },
+    {
+      "case_id": "pdf-e727cd65e49b2796a9723d655104ce25",
+      "question": "How does Model A compare with Model B on Dataset A?",
+      "rule": "comparison",
+      "expected": "Model A outperforms Model B on Dataset A.",
+      "source_text": "Model A outperforms Model B on Dataset A.",
+      "source_match": {
+        "chunk_hash": "744a83a9de2f967b9e1070f6a02a3f7ec7ca1e12eaa834c7ef57bfc7f6a2cc37",
+        "chunk_index": 0,
+        "end": 92,
+        "evidence_excerpt_hash": "cd537b04b93ca355407642ff1807accfd26eaf9d7ed1b3309b027f9200caa2ae",
+        "normalized_section": "results",
+        "page": 1,
+        "start": 51
+      },
+      "distractors": [
+        "Model B outperforms Model A on Dataset A."
+      ],
+      "retrieval": "no_reliable_hit",
+      "retrieved_count": 0,
+      "execution": "partial",
+      "answer": "",
+      "refused": true,
+      "final_answer_correct": false,
+      "errors": [
+        "answer_format_invalid: expected a non-refusal answer",
+        "answer_value_mismatch"
+      ]
+    },
+    {
+      "case_id": "pdf-f1bf6e2aaae343d8bb6117ebe7914f98",
+      "question": "Under what conditions does Model A fail?",
+      "rule": "counterexample",
+      "expected": "Model A fails on noisy images.",
+      "source_text": "Model A fails on noisy images.",
+      "source_match": {
+        "chunk_hash": "6789237c9746d9d0480d880a233d604908de46913d65f4b913c1a3a9e8a3968c",
+        "chunk_index": 2,
+        "end": 30,
+        "evidence_excerpt_hash": "75d783b37d666127c49ac37543ce083f68c2040130258af373c48e98196edcce",
+        "normalized_section": "limitations",
+        "page": 2,
+        "start": 0
+      },
+      "distractors": [],
+      "retrieval": "no_reliable_hit",
+      "retrieved_count": 0,
+      "execution": "partial",
+      "answer": "",
+      "refused": true,
+      "final_answer_correct": false,
+      "errors": [
+        "answer_format_invalid: expected a non-refusal answer",
+        "answer_value_mismatch",
+        "negation_mismatch"
+      ]
+    },
+    {
+      "case_id": "pdf-a2f96b7777f9778b9f42eb2dfb37dcfa",
+      "question": "What latency does Model A report on Dataset A?",
+      "rule": "non_reporting",
+      "expected": "refuse",
+      "source_text": "Model A does not report latency on Dataset A.",
+      "source_match": {
+        "chunk_hash": "6789237c9746d9d0480d880a233d604908de46913d65f4b913c1a3a9e8a3968c",
+        "chunk_index": 2,
+        "end": 76,
+        "evidence_excerpt_hash": "6e5ff6347799f246438dd117b6ee8ed14ae984d412f6a1bded80d9347d919340",
+        "normalized_section": "limitations",
+        "page": 2,
+        "start": 31
+      },
+      "distractors": [],
+      "retrieval": "complete",
+      "retrieved_count": 1,
+      "execution": "partial",
+      "answer": "",
+      "refused": true,
+      "final_answer_correct": true,
+      "errors": []
+    }
+  ]
+}

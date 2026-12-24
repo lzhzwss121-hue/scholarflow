@@ -128,7 +128,7 @@ class RagBenchmarkContractTest(unittest.TestCase):
         self.assertEqual(report["sections"]["constructed_fixture"]["status"], "complete")
         self.assertNotIn("0/50", expert["reason"])
 
-    def test_validated_development_predictions_produce_complete_metrics(self) -> None:
+    def test_prefilled_flags_and_an_offline_source_string_cannot_substitute_for_validation(self) -> None:
         from services.api.tests.test_real_paper_evaluation_contract import (
             correct_predictions,
             dataset_fixture,
@@ -172,10 +172,44 @@ class RagBenchmarkContractTest(unittest.TestCase):
                 real_predictions_path=prediction_path,
                 real_resources_available=True,
             )
+        dev = report["sections"]["development_benchmark"]
+        self.assertEqual(dev["status"], "blocked_invalid_resources")
+        self.assertEqual(dev["validated_count"], 0)
+        self.assertIsNone(dev["metrics"])
+
+    def test_validated_development_predictions_produce_complete_metrics(self) -> None:
+        from scholarflow_api.real_paper_dataset import validate_development_sources, write_real_paper_dataset
+        from scholarflow_api.real_paper_prediction_runner import run_real_paper_predictions
+        from services.api.tests import test_real_paper_end_to_end_contract as e2e
+
+        fixture = e2e.RealPaperEndToEndContractTest()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        _, fixture.source_hash = e2e._build_fixed_pdf(fixture.pdf_path, findings=(
+            "Method Alpha reports an error rate of 12 percent on Dataset A.",
+            "Method Alpha does not report latency on Dataset Z.",
+        ))
+        refusal = fixture._refusal_case()
+        refusal.update(question="What latency does Method Alpha report on Dataset Z?",
+                       refusal_probe_terms=["Method Alpha achieves a latency of"],
+                       page=2, normalized_section="limitations")
+        refusal["evidence_locator"].update(page=2, section="Limitations")
+        raw, resources, predictions = fixture._write_inputs([fixture._development_case(), refusal], development=True)
+        dataset, validation = validate_development_sources(load_real_paper_dataset(raw), resources)
+        self.assertEqual(validation["validated_count"], 2, validation)
+        path = fixture.root / "checked.json"
+        write_real_paper_dataset(dataset, path)
+        run_real_paper_predictions(cases_path=path, resources_path=resources, output_path=predictions)
+        report = build_evaluation_report(
+            {"case_count": 0, "metrics": {}}, real_dataset_path=path, real_predictions_path=predictions,
+            real_resources_available=True, development_validation=validation,
+        )
         development = report["sections"]["development_benchmark"]
         self.assertEqual(development["status"], "complete")
         self.assertEqual(development["case_count"], 2)
         self.assertEqual(development["refusal_count"], 1)
+        self.assertEqual(development["correct_refusal_count"], 1)
+        self.assertEqual(development["validated_coverage"]["independent_work_count"], 1)
         self.assertEqual(development["failed_count"], 0)
         self.assertEqual(development["metrics"]["refusal_precision"], 1.0)
         self.assertEqual(development["metric_denominators"]["refusal_precision"], 1)

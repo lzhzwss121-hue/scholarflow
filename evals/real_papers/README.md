@@ -45,6 +45,59 @@ Development cases use these independent states:
 
 Expert `review_status` fields remain available for optional advanced review, but are not required for `development_benchmark`.
 
+## Generate offline
+
+Use a **new, explicitly authorized** manifest. The [example](resources.local.example.json) lists the three
+expected source identities copied from the four repository candidates. Its hashes and page counts are
+requirements, not observations of local PDFs. Save your own copy as `resources.local.json` here.
+No network lookup, project-library discovery, upload, external judge or expert review is needed.
+
+- Place only approved files under the example's relative `pdfs/` directory, or point each entry's
+  `local_path` at its authorized file. A relative path is resolved against the manifest directory.
+  Alternatively use `cache_root` plus a relative `cache_identifier` inside it. Do not commit these files.
+- Give each edition its own stable `paper_id`, exact title, version, SHA-256, physical page count,
+  public HTTP(S) URL without credentials/query/fragment and DOI, arXiv or OpenAlex identifier.
+  Use `domain` for reporting (default `unspecified`); optional common `work_id` and `aliases` link editions.
+  Do not put private metadata, paths or secrets in public identifiers. Correspondence to a publication is
+  only as trustworthy as the supplied manifest; offline checks cannot authenticate a publisher.
+- For a new corpus, replace the example entries. For the four existing cases, retain the exact identities,
+  use `cases.development.json` as input below and skip generation. Matching files alone do **not** guarantee
+  validation. Two existing candidates require structured table evidence, currently unsupported.
+
+From the repository root, run this block twice with a new directory each time. Stop if generation fails.
+
+```bash
+sf_run=$(mktemp -d /private/tmp/sf-dev-eval.XXXXXX)
+manifest_file=evals/real_papers/resources.local.json
+cases_file="$sf_run/generated.json"
+npm run eval:rag:dataset -- generate --resources "$manifest_file" --target 75 --output "$cases_file"
+npm run eval:rag:dataset -- split-check --cases "$cases_file" --resources "$manifest_file"
+npm run eval:rag:dataset -- validate --cases "$cases_file" --resources "$manifest_file" --output "$sf_run/validated.json"
+env SCHOLARFLOW_DB_PATH="$sf_run/eval.sqlite3" SCHOLARFLOW_MODEL_PROVIDER=local \
+  npm run eval:rag -- --real-dataset "$cases_file" --real-resources "$manifest_file" --report-dir "$sf_run/report"
+```
+
+Compare generated case IDs, questions, labels and splits, then validated case IDs, outcomes and
+`report/real-paper-offline-system-predictions.json` (only created for eligible cases). Compare the
+`development_benchmark` sections of `report/rag-evaluation.json`, not report timestamps.
+Use fresh output paths under `/private/tmp`. Missing manifests block generation; a readable manifest with
+zero eligible sources yields an empty dataset with per-resource status, not fallback questions.
+
+The `paragraph.v1` rules use complete English or Chinese statements for explicit facts, measurements
+with units and conditions, direct comparisons, limitations, failure examples and scoped non-reporting.
+Narrow grammar excludes many natural paraphrases. Distractors only swap strict comparison subjects or
+other observed values of the same metric and unit. The system's predictions never feed generation.
+The `generation` record includes the manifest identity digest (not cache paths), rule version,
+split seed, and exclusion counts. These count source sentences and discarded proposals, **not** scored cases.
+The target (50–100, default 75) caps proposals after round-robin selection across sorted papers; it
+does not fill shortfalls with synthetic cases. A changed corpus should be generated as a new benchmark.
+
+Connected works are grouped by authority IDs, normalized titles, links, hashes and aliases. A bilingual
+lexical screen links common equivalent question templates for split assignment without counting them as
+the same work. It is not a general translation detector. The global 0.96 near-duplicate filter remains.
+With three or more independent question/work groups, assignment targets 60/20/20 by group with at least
+one per split; one group gets train only and two get train/dev. Check `split_coverage` for empty splits.
+
 ## Deterministic validation
 
 Copy `resources.local.example.json` to ignored `resources.local.json` and fill the exact local PDF identity. Validation checks schema completeness, paper/version/source identity, SHA-256, page count and locator bounds, evidence excerpt presence and hash, the configured answer comparator, whole-document refusal probes, paper-level split isolation and duplicate/near-duplicate questions. Gold-only fields are projected out before ingestion, retrieval or RAG execution.
@@ -64,7 +117,23 @@ npm run eval:rag:dataset -- split-check \
 
 Schema correctness alone never upgrades a case. If a PDF is absent, version/hash differs, a page is missing, an excerpt cannot be found, or a refusal probe finds direct support, the candidate remains non-metric and the error is reported.
 
-Start generated candidates with a pending anchor and an empty chunk hash. The validator uses the production parser and chunker, locates the excerpt within the requested page and section, and checks even prefilled anchors. Ambiguous matches are not approved. The excerpt must independently support the label and expectation in the question's scope. For refusal cases, a missing search phrase alone is insufficient: require explicit, scoped non-reporting evidence and check the parsed text for counterexamples. These checks are conservative and cannot prove absence in unparsed figures or scans.
+Generated cases start without a verified anchor. The validator reconstructs generated labels from
+the pinned text, rechecks source wording, typed expectations, complete statements, page, section and
+any supplied anchors. Only a unique supported positive claim earns a machine anchor. A refusal has
+no positive citation or anchor: its locator is the scope of the non-reporting check. It requires an
+explicit statement and checks all physical pages' extracted text, including material outside the
+retrieval budget, for counterexamples. A missing phrase alone proves nothing. A page without a usable
+text layer blocks validation; scans, structured tables, figures, equations, supplements and version
+conflicts do not receive credit from prose matches. The text layer cannot establish visual absence.
+
+`coverage` rechecks resources when passed `--resources`; without them it shows zero currently validated
+development cases even for a saved success. `source_validation.by_outcome` separates missing sources,
+ambiguous locations, bad labels, disabled cases and other failures. Compare `candidate_coverage`
+(excluding disabled) with `validated_coverage`, each with independent work counts, language, domain,
+case types and gaps per split. `groups.by_split` separates scores; the overall section pools all eligible
+splits for regression, not a test-only estimate. `refusal_count` counts well-formed refusals;
+`correct_refusal_count` requires an actually unanswerable question. Scores with no denominator are null.
+The [phase 08 report](../../docs/phase-08-evaluation.md) separates synthetic execution from real coverage.
 
 ## Offline prediction and evaluation
 

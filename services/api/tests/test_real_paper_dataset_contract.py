@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import tempfile
@@ -133,12 +134,15 @@ def case_payload(*, case_id: str = "case-a", paper_id: str = "paper-a", split: s
         "case_types": ["answerable", "table", "dataset_metric", "numeric_unit_condition"],
     }
     if paper_id != "paper-a":
-        item["source_hash"] = HASH_B
+        # Different fixture papers need distinct work identities, not just IDs.
+        source_hash = HASH_B if paper_id == "paper-b" else hashlib.sha256(paper_id.encode()).hexdigest()
+        item["title"] = f"A Real Paper Test Fixture: {paper_id}"
+        item["source_hash"] = source_hash
         item["source_url"] = f"https://example.org/{paper_id}/v2"
         item["evidence_locator"] = citation(paper_id=paper_id)["locator"]
         item["acceptable_citations"] = [citation(paper_id=paper_id)]
-        item["acceptable_citations"][0]["source_hash"] = HASH_B
-        item["acceptable_source_anchors"][0]["source_hash"] = HASH_B
+        item["acceptable_citations"][0]["source_hash"] = source_hash
+        item["acceptable_source_anchors"][0]["source_hash"] = source_hash
     return item
 
 

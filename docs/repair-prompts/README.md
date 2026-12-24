@@ -8,7 +8,7 @@
 
 ## 执行顺序
 
-按编号执行最稳妥。先完成 01–04 再判断输出质量；不需要等到 08 才能使用本地项目。前端基础设计、[01](../phase-01-evaluation.md)、[02](../phase-02-evaluation.md)、[03](../phase-03-evaluation.md)、[04](../phase-04-evaluation.md)、[05](../phase-05-evaluation.md)、[06](../phase-06-evaluation.md) 和 [07](../phase-07-evaluation.md) 的本地验收已完成，08–09 是待执行修复，10 用于后端修复后的联调验收。先确认当前分支和上个阶段的交付，避免覆盖别的 Agent 正在修改的文件。
+按编号执行最稳妥。先完成 01–04 再判断输出质量；不需要等到 08 才能使用本地项目。前端基础设计、[01](../phase-01-evaluation.md)、[02](../phase-02-evaluation.md)、[03](../phase-03-evaluation.md)、[04](../phase-04-evaluation.md)、[05](../phase-05-evaluation.md)、[06](../phase-06-evaluation.md) 和 [07](../phase-07-evaluation.md) 的本地验收已完成。[08](../phase-08-evaluation.md) 的离线工具已通过本地测试，真实开发集缺获准使用的固定 PDF，已验证 0/50。09 待执行，10 用于后端修复后的联调验收。先确认当前分支和上个阶段的交付，避免覆盖别的 Agent 正在修改的文件。
 
 | 阶段 | 原样交给 Agent 的指令 | 最小验收条件 |
 | --- | --- | --- |

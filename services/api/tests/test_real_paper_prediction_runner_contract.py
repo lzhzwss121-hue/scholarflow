@@ -8,12 +8,14 @@ from io import BytesIO
 from pathlib import Path
 from unittest.mock import patch
 
+from scholarflow_api.full_text import parse_pdf_bytes
 from scholarflow_api.rag_answer import answer_project_rag as real_answer_project_rag
 from scholarflow_api.real_paper_evaluation import RealPaperPredictionSet
 from scholarflow_api.real_paper_prediction_runner import (
     FORBIDDEN_GOLD_FIELDS,
     RealPaperResourceManifest,
     load_runtime_cases,
+    main,
     run_real_paper_predictions,
 )
 
@@ -293,8 +295,24 @@ class RealPaperPredictionRunnerContractTest(unittest.TestCase):
         self.assertFalse(prediction.runtime_metadata.external_data_transfer)
 
     def test_gold_fields_never_enter_runtime_query_context_or_database(self) -> None:
-        cases_path, resources_path, output_path = self.write_inputs(suffix="leakage")
+        case = {
+            **self.case_a, "case_types": ["GOLD-CASE-TYPE"], "split": "GOLD-SPLIT",
+            "generation_rule": "GOLD-RULE", "work_id": "GOLD-WORK",
+            "refusal_probe_terms": ["GOLD-REFUSAL-PROBE"],
+            "contradiction_claims": ["GOLD-DISTRACTOR"],
+        }
+        resource = {
+            **self.resource_a, "domain": "GOLD-DOMAIN", "work_id": "GOLD-WORK",
+            "aliases": ["GOLD-ALIAS"], "cache_identifier": "GOLD-CACHE/private.pdf",
+        }
+        cases_path, resources_path, output_path = self.write_inputs(
+            cases=[case], resources=[resource], suffix="leakage",
+        )
+        payload = json.loads(cases_path.read_text())
+        payload["generation"] = {"config": "GOLD-CONFIG"}
+        cases_path.write_text(json.dumps(payload))
         runtime_cases = load_runtime_cases(cases_path)
+        self.assertNotIn("GOLD-", runtime_cases.model_dump_json())
         serialized_runtime = json.dumps(
             [item.model_dump() for item in runtime_cases.cases],
             ensure_ascii=False,
@@ -326,13 +344,106 @@ class RealPaperPredictionRunnerContractTest(unittest.TestCase):
             "scholarflow_api.services.rag_service.answer_project_rag",
             side_effect=guarded_answer,
         ) as rag_service:
-            run_real_paper_predictions(
+            predictions = run_real_paper_predictions(
                 cases_path=cases_path,
                 resources_path=resources_path,
                 output_path=output_path,
                 work_dir=self.root / "work-leakage",
             )
         rag_service.assert_called_once()
+        self.assertIn(predictions.cases[0].execution_status, {"complete", "partial"})
+        self.assertNotIn("GOLD-", output_path.read_text())
+
+    def test_standalone_development_revalidates_labels_before_ingestion(self) -> None:
+        from services.api.tests import test_real_paper_end_to_end_contract as e2e
+
+        fixture = e2e.RealPaperEndToEndContractTest()
+        fixture.setUp()
+        self.addCleanup(fixture.tearDown)
+        checked, report = fixture._validate_development(fixture._development_case())
+        self.assertEqual(report["validated_count"], 1)
+        for kind in ("correct", "forged_label", "forged_anchor"):
+            with self.subTest(kind=kind):
+                case = checked.cases[0].model_dump(mode="json")
+                if kind == "forged_label":
+                    case["gold_claim"] = case["gold_claim"].replace("12", "99")
+                    case["answer_expectation"]["expected_value"] = 99
+                elif kind == "forged_anchor":
+                    case["development_status"] = "maintainer_verified"
+                    case["acceptable_source_anchors"][0]["chunk_hash"] = "1" * 64
+                cases, resources, _ = fixture._write_inputs([case], development=True)
+                work = self.root / kind
+                prediction, = run_real_paper_predictions(
+                    cases_path=cases, resources_path=resources,
+                    output_path=self.root / f"{kind}.json", work_dir=work,
+                ).cases
+                if kind == "correct":
+                    self.assertIn("12 percent", prediction.answer)
+                else:
+                    self.assertEqual(prediction.execution_status, "blocked")
+                    self.assertIn("validation", prediction.error)
+                    self.assertFalse(list(work.rglob("*.sqlite3")))
+                    self.assertNotIn("99", prediction.error)
+
+    def test_conflicting_authority_or_unsafe_url_cannot_enter_runtime(self) -> None:
+        for name, fields in (
+            ("wrong-id", {"arxiv_id": "2601.11111"}),
+            ("wrong-version", {"source_url": "https://arxiv.org/pdf/2601.00001v3.pdf"}),
+            ("wrong-doi", {"doi": "10.1000/a", "source_url": "https://doi.org/10.1000/b"}),
+            ("wrong-openalex", {"openalex_id": "W12345", "source_url": "https://openalex.org/W12346"}),
+            ("local", {"source_url": "file:///private/tmp/PRIVATE-VALUE.pdf"}),
+            ("signed", {"source_url": "https://example.org/pdf?token=PRIVATE-VALUE"}),
+            ("signed-doi", {"doi": "https://doi.org/10.1111/ab?token=PRIVATE-VALUE"}),
+            ("unfixed-version", {"version": " "}),
+        ):
+            with self.subTest(name=name):
+                resource = {**self.resource_a, **fields}
+                case = {**self.case_a, "source_url": resource["source_url"], "paper_version": resource["version"]}
+                result = self.run_inputs(cases=[case], resources=[resource], suffix=name)
+                self.assertEqual(result.cases[0].execution_status, "blocked")
+                self.assertNotIn("PRIVATE-VALUE", result.model_dump_json())
+                self.assertFalse(list((self.root / f"work-{name}").rglob("*.sqlite3")))
+
+    def test_cache_and_exception_paths_never_appear_in_predictions(self) -> None:
+        resource = {**self.resource_a, "cache_identifier": "PRIVATE-VALUE/paper.pdf"}
+        valid = self.run_inputs(resources=[resource], suffix="cache")
+        self.assertEqual(valid.cases[0].source_identity.resource_identifier, f"sha256:{self.paper_a_hash}")
+        with patch("scholarflow_api.real_paper_prediction_runner.init_db",
+                   side_effect=OSError("failed to open /private/tmp/PRIVATE-VALUE.sqlite3")):
+            failed = self.run_inputs(resources=[resource], suffix="failure")
+        self.assertEqual(failed.cases[0].execution_status, "error")
+        self.assertIn("OSError", failed.cases[0].error)
+        self.assertNotIn("PRIVATE-VALUE", failed.model_dump_json())
+
+    def test_output_cannot_overwrite_frozen_inputs_or_follow_a_symlink(self) -> None:
+        cases, resources, output = self.write_inputs()
+        output.symlink_to(cases)
+        for target in (output, cases, resources, self.paper_a_path):
+            with self.subTest(target=target):
+                original = target.read_bytes()
+                with self.assertRaisesRegex(ValueError, "prediction output"):
+                    run_real_paper_predictions(cases_path=cases, resources_path=resources, output_path=target)
+                self.assertEqual(target.read_bytes(), original)
+
+    def test_standalone_cli_reports_absent_manifest_without_disclosing_path(self) -> None:
+        cases, _, output = self.write_inputs()
+        with patch("sys.argv", [
+            "real-predict", "--cases", str(cases), "--resources", str(self.root / "PRIVATE-VALUE"),
+            "--output", str(output),
+        ]), self.assertRaises(SystemExit) as exc:
+            main()
+        self.assertIn("missing", str(exc.exception))
+        self.assertNotIn("PRIVATE-VALUE", str(exc.exception))
+        self.assertFalse(output.exists())
+
+    def test_same_pdf_is_parsed_once_per_run_but_indexed_separately(self) -> None:
+        other = {**self.case_a, "case_id": "repeat", "question": "What metric is used on Dataset A?"}
+        with patch("scholarflow_api.real_paper_prediction_runner.parse_pdf_bytes",
+                   wraps=parse_pdf_bytes) as parser:
+            result = self.run_inputs(cases=[self.case_a, other])
+        parser.assert_called_once()
+        self.assertEqual(len(list((self.root / "work-run").rglob("*.sqlite3"))), 2)
+        self.assertTrue(all(c.execution_status in {"complete", "partial"} for c in result.cases))
 
     def test_development_runner_includes_only_validated_cases(self) -> None:
         validated = {**self.case_a, "development_status": "validated"}

@@ -22,8 +22,10 @@ from scholarflow_api.real_paper_dataset import (
     coverage_report as real_paper_coverage_report,
     evaluation_cases as real_paper_evaluation_cases,
     validate_development_sources,
+    validation_digest,
     write_real_paper_dataset,
 )
+from scholarflow_api.real_paper_splits import split_report
 
 
 BENCHMARK_VERSION = "evidence_hybrid_rag.v1"
@@ -442,7 +444,7 @@ def _ratio(numerator: float, denominator: int) -> float | None:
 EXECUTION_FIELDS = (
     "candidate_count", "validated_count", "attempted_count", "executed_count",
     "valid_answer_count", "refusal_count", "invalid_count", "missing_count",
-    "blocked_count", "failed_count",
+    "blocked_count", "failed_count", "correct_refusal_count",
 )
 
 
@@ -463,6 +465,11 @@ def _development_result(
         source_error = validation.get("reason") or "固定来源校验失败。"
     elif source_status == "no_validated_cases":
         validated = 0
+    elif validated and not source_missing and (
+        source_status not in {"complete", "partial"} or validation.get("dataset_digest") != validation_digest(dataset)
+        or "case_results" not in validation
+    ):
+        source_error = "缺少本轮来源校验，或评分文件与校验时的内容不一致。"
     elif validation is not None and not source_missing:
         # A previous run's validated flags cannot override a fresh validation failure.
         if validation.get("validated_count", validated) != validated:
@@ -485,6 +492,13 @@ def _development_result(
         "excluded_case_count": len(dataset.cases) - validated,
         "minimum_target": coverage["minimum_target"],
         "gap_to_minimum": max(0, coverage["minimum_target"] - validated),
+        "configured_target": dataset.target_case_count,
+        "gap_to_configured_target": max(0, dataset.target_case_count - validated),
+        "generation": dataset.generation.model_dump() if dataset.generation else None,
+        "candidate_coverage": (validation or {}).get("candidate_coverage") or split_report(
+            case for case in dataset.cases if case.development_status != "disabled"
+        ),
+        "validated_coverage": validation["validated_coverage"] if validated else split_report([]),
         "excluded_status_counts": {
             key: value for key, value in statuses.items()
             if key not in {"validated", "maintainer_verified"}
@@ -520,6 +534,9 @@ def _development_result(
             }
         if not validated:
             return {**report, "status": "blocked_no_validated_cases", "reason": "没有通过来源和标签校验的案例。"}
+        # Restore the in-process receipt only after comparing the freshly
+        # validated dataset digest, case IDs and counts to the scoring file.
+        dataset._source_validation_digest = validation["dataset_digest"]
         score = evaluate_real_paper_predictions(dataset, predictions)
     except (OSError, ValueError) as error:
         return {
@@ -560,6 +577,7 @@ def _development_result(
         "executed_count": executed,
         "valid_answer_count": counts["predicted_answers"],
         "refusal_count": counts["predicted_refusals"],
+        "correct_refusal_count": counts.get("correct_refusals", 0),
         "invalid_count": counts["invalid_predictions"],
         "missing_count": missing,
         "blocked_count": counts["blocked_predictions"],
@@ -696,7 +714,9 @@ def _development_details(section: dict[str, Any]) -> list[str]:
         *(f"| `{field}` | {section[field]} |" for field in EXECUTION_FIELDS),
         "",
         "候选不含 disabled。已验证 = 缺失 + 受阻 + 失败 + 已执行；已执行 = 有效回答 + 拒答 + 无效输出。",
-        "有效回答指非空、可评估的回答，不代表其事实或引文正确。无适用分母时指标为 null。",
+        "有效回答指非空、可评估的回答，不代表其事实或引文正确。correct_refusal_count 只计正确拒答。无适用分母时指标为 null。",
+        f"距最低 {section['minimum_target']} 条还差 {section['gap_to_minimum']} 条；"
+        f"距配置目标 {section['configured_target']} 条还差 {section['gap_to_configured_target']} 条。",
         "",
     ]
     for key, numerator, denominator in (
@@ -707,8 +727,24 @@ def _development_details(section: dict[str, Any]) -> list[str]:
             f"- `{key}`: {json.dumps(section[key])} ({section[numerator]}/{section[denominator]})"
         )
     validation = section.get("source_validation") or {}
+    for label, key in (("候选（不含停用）", "candidate_coverage"), ("本轮已验证", "validated_coverage")):
+        coverage = section[key]
+        lines.extend([
+            "", f"**{label}**：{coverage['case_count']} 条，{coverage['independent_work_count']} 个独立作品。",
+            "缺少语言：" + (", ".join(coverage["missing_languages"]) or "无") + "。",
+            "缺少题型：" + (", ".join(coverage["missing_case_types"]) or "无") + "。",
+            "", "| 集合 | 条数 | 独立作品 | 领域 | 语言 | 题型 |", "| --- | ---: | ---: | --- | --- | --- |",
+        ])
+        for split, group in coverage["split_coverage"].items():
+            breakdowns = [
+                ", ".join(f"{name}: {n}" for name, n in group[field].items()).replace("|", " / ") or "—"
+                for field in ("by_domain", "by_language", "by_case_type")
+            ]
+            lines.append(f"| {split} | {group['case_count']} | {group['independent_work_count']} | "
+                         + " | ".join(breakdowns) + " |")
     if validation:
         lines.extend(["", f"来源校验 `source_validation`: `{validation.get('status')}`", ""])
+        lines.extend(f"- `{key}`: {n}" for key, n in validation.get("by_outcome", {}).items())
     for stage, rows in (("来源", validation.get("case_results", [])), ("评分", section.get("cases", []))):
         for row in rows:
             if row.get("errors"):
@@ -858,11 +894,6 @@ def main() -> None:
                 dataset_for_prediction,
                 args.real_resources,
             )
-            if resources_available:
-                # The prediction runner also requires a strictly typed resource manifest.
-                from scholarflow_api.real_paper_prediction_runner import load_resource_manifest
-
-                load_resource_manifest(args.real_resources)
         except (OSError, ValueError) as error:
             development_validation = {
                 "status": "blocked_invalid_resources",

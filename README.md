@@ -204,23 +204,22 @@ Memory 的 `query_coverage` 区分记忆篇数、原文片段数、检索词覆�
 
 真实论文 schema、开发案例、固定资源 manifest 和可选高级审核规则见 [`evals/real_papers/`](evals/real_papers/README.md)。当前开发数据为 **validated 0/50**：4 条候选仍是 `generated`，因为仓库不提交 PDF，尚未用本地固定资源验证。默认 real-paper 运行完全离线；缺失资源时报告 `blocked_missing_resources`，不会改用摘要、网络结果或 schema fixture。
 
-先用本地 manifest 确定性校验候选。输出必须写入 `/private/tmp`，不会覆盖仓库数据：
+阶段 08 已提供[离线生成、复核与两轮复跑说明](evals/real_papers/README.md#generate-offline)。先按[示例](evals/real_papers/resources.local.example.json)准备获准使用的本地固定 PDF 清单。生成器只读清单中的文件，不下载论文。已有候选可以跳过生成，直接校验原文件。
 
 ```bash
-npm run eval:rag:dataset -- validate \
-  --cases evals/real_papers/cases.development.json \
-  --resources evals/real_papers/resources.local.json \
-  --output /private/tmp/scholarflow-cases.validated.json
+sf_eval=$(mktemp -d /private/tmp/sf-dev-eval.XXXXXX)
+manifest=evals/real_papers/resources.local.json
+npm run eval:rag:dataset -- generate --resources "$manifest" --target 75 --output "$sf_eval/generated.json"
+npm run eval:rag:dataset -- validate --cases "$sf_eval/generated.json" --resources "$manifest" --output "$sf_eval/validated.json"
 ```
 
 也可以由默认评测命令串联“确定性校验 → PDF ingestion → RAG prediction → evaluator”。它分别输出构造、开发、可选专家与 live 状态：
 
 ```bash
-SCHOLARFLOW_DB_PATH=/private/tmp/scholarflow-rag-eval.sqlite3 \
+SCHOLARFLOW_DB_PATH="$sf_eval/eval.sqlite3" \
   npm run eval:rag -- \
-  --real-dataset evals/real_papers/cases.development.json \
-  --real-resources evals/real_papers/resources.local.json \
-  --report-dir /private/tmp/scholarflow-rag-eval-report
+  --real-dataset "$sf_eval/generated.json" \
+  --real-resources "$manifest" --report-dir "$sf_eval/report"
 ```
 
 若显式提供 prediction，开发 evaluator 只接受 `prediction_source="offline_system_run"`，并只评分 `validated`/`maintainer_verified` 案例；`generated`、`invalid`、`disabled` 均排除。`cases.unreviewed.json` 仅保留旧入口兼容，默认命令不再使用它。`predictions.schema-fixture.json` 只用于 evaluator 单元合同，不是系统表现、开发 gold 或专家 gold。

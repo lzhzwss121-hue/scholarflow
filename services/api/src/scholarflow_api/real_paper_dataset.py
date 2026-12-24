@@ -12,15 +12,13 @@ from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from scholarflow_api import real_paper_facts as facts
-from scholarflow_api.full_text import parse_pdf_bytes
 from scholarflow_api.rag_context import complete_quote_span, evidence_sentences, sentence_window
 from scholarflow_api.rag_focus import QuestionFocus
 from scholarflow_api.rag_index import (
     PaperChunkRecord,
-    build_paper_chunks,
     normalize_inline_text,
     parse_located_text_blocks,
 )
@@ -110,6 +108,10 @@ CaseType = Literal[
     "supplemental_material",
     "version_conflict",
     "no_reliable_hit",
+    "body_fact",
+    "comparison",
+    "limitation",
+    "counterexample",
 ]
 
 _STATUS_ORDER: tuple[ReviewStatus, ...] = (
@@ -334,6 +336,8 @@ class AdjudicatorResult(StrictModel):
 
 
 class RealPaperEvaluationCase(StrictModel):
+    work_id: str = Field(default="", max_length=300)
+    generation_rule: str = Field(default="", max_length=100)
     case_id: str = Field(min_length=1, max_length=200)
     project_id: str = Field(min_length=1, max_length=200)
     paper_id: str = Field(min_length=1, max_length=200)
@@ -643,7 +647,25 @@ class RealPaperEvaluationCase(StrictModel):
             )
 
 
+class ResourceGeneration(StrictModel):
+    paper_id: str
+    status: str
+    discovered: int = Field(default=0, ge=0)
+    excluded: dict[str, int] = Field(default_factory=dict)
+
+
+class GenerationRecord(StrictModel):
+    rule_version: Literal["paragraph.v1"]
+    split_seed: Literal["real-paper.v1"]
+    manifest_digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+    resources: list[ResourceGeneration]
+    excluded: dict[str, int]
+
+
 class RealPaperDataset(StrictModel):
+    # A saved status is history. This in-memory receipt is never read from JSON.
+    _source_validation_digest: str = PrivateAttr(default="")
+    generation: GenerationRecord | None = None
     schema_version: Literal["real_paper_dataset.v2", "real_paper_dataset.v3"]
     dataset_id: str = Field(min_length=1, max_length=300)
     evaluation_tier: EvaluationTier
@@ -677,6 +699,9 @@ class RealPaperDataset(StrictModel):
                     f"paper_id has inconsistent source version/hash identity: {case.paper_id}"
                 )
         _validate_near_duplicates(self.cases)
+        from scholarflow_api.real_paper_splits import validate_splits
+
+        validate_splits(self.cases)
         if self.evaluation_tier == "expert_labelled":
             invalid = [
                 case.case_id
@@ -825,6 +850,8 @@ def promote_dataset_case(
 
 
 def coverage_report(dataset: RealPaperDataset) -> dict[str, Any]:
+    from scholarflow_api.real_paper_splits import split_report
+
     statuses = Counter(case.review_status for case in dataset.cases)
     development_statuses = Counter(case.development_status for case in dataset.cases)
     answerability = Counter(case.answerability for case in dataset.cases)
@@ -834,6 +861,7 @@ def coverage_report(dataset: RealPaperDataset) -> dict[str, Any]:
     ) + development_statuses.get("maintainer_verified", 0)
     count = len(dataset.cases)
     return {
+        **split_report(dataset.cases),
         "dataset_id": dataset.dataset_id,
         "evaluation_tier": dataset.evaluation_tier,
         "case_count": count,
@@ -843,7 +871,7 @@ def coverage_report(dataset: RealPaperDataset) -> dict[str, Any]:
         "refusal_count": answerability.get("refusal", 0),
         "refusal_ratio": round(answerability.get("refusal", 0) / count, 6)
         if count
-        else 0.0,
+        else None,
         "completed_expert_count": expert_count,
         "validated_count": validated_count,
         "minimum_target": MINIMUM_DEVELOPMENT_CASES,
@@ -1278,13 +1306,17 @@ def _validate_answer_and_citations(
             raise ValueError(f"{context} refusal result cannot contain direct support citations")
 
 
+def duplicate_question(left: str, right: str) -> bool:
+    return left == right or SequenceMatcher(None, left, right).ratio() >= 0.96
+
+
 def _validate_near_duplicates(cases: list[RealPaperEvaluationCase]) -> None:
     normalized: list[tuple[str, str]] = [
         (case.case_id, _norm_question(case.question)) for case in cases
     ]
     for index, (left_id, left) in enumerate(normalized):
         for right_id, right in normalized[index + 1 :]:
-            if left == right or SequenceMatcher(None, left, right).ratio() >= 0.96:
+            if duplicate_question(left, right):
                 raise ValueError(
                     "duplicate or near-duplicate question: "
                     f"{left_id}, {right_id}"
@@ -1378,86 +1410,102 @@ def _locate_development_excerpt(
     return match, errors
 
 
-def _fixed_source(
-    case: RealPaperEvaluationCase, resource: dict[str, Any], path: Path,
-) -> tuple[str, list[PaperChunkRecord]]:
-    payload = path.read_bytes()
-    if hashlib.sha256(payload).hexdigest() != case.source_hash:
-        raise ValueError("source_hash does not match fixed local PDF")
-    extracted = parse_pdf_bytes(payload, pdf_url=case.source_url, source="user_uploaded_pdf")
-    if not extracted.is_extracted:
-        raise ValueError(f"fixed local PDF is not verified full_text: {extracted.error}")
-    if extracted.page_count != case.source_page_count:
-        raise ValueError("source_page_count does not match fixed local PDF")
-    chunks = build_paper_chunks(
-        project_id=case.project_id, paper_id=case.paper_id, text=extracted.text,
-        source="pdf.full_text", source_origin="user_uploaded_pdf",
-        evidence_level="full_text", evidence_verified=True, title=case.title,
-        parser_version="pypdf.v1", doi=resource.get("doi", ""),
-        arxiv_id=resource.get("arxiv_id", ""), openalex_id=resource.get("openalex_id", ""),
-        canonical_work_id="", now="",
+def _unsupported_evidence(case: RealPaperEvaluationCase) -> bool:
+    # The text index cannot establish a cell, figure, expression, supplement or version pair.
+    return (
+        case.evidence_type not in {"main_text", "abstract"} or case.evidence_level != "full_text"
+        or case.locator.kind not in {"paragraph", "abstract", "chunk"}
+        or any((case.locator.table, case.locator.figure, case.locator.equation, case.locator.supplementary))
+        or bool({"table", "figure_caption", "equation", "supplemental_material", "version_conflict"}
+                .intersection(case.case_types))
     )
-    if not chunks or any(c.page_start is None or c.section in {"", "unknown"} for c in chunks):
-        raise ValueError("fixed local PDF has missing or unlocatable full_text blocks")
-    return extracted.text, chunks
+
+
+def validation_digest(dataset: RealPaperDataset) -> str:
+    frozen = json.dumps(dataset.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(frozen.encode()).hexdigest()
 
 
 def validate_development_sources(
     dataset: RealPaperDataset,
     resources_path: Path | None,
 ) -> tuple[RealPaperDataset, dict[str, Any]]:
-    """Revalidate every active case, including prefilled hashes, without touching reviewer fields."""
+    """Recheck the source, complete statement and labels before selecting cases for scoring."""
     if dataset.evaluation_tier != "development_benchmark":
         return dataset, {"status": "not_applicable", "validated_count": 0, "case_results": []}
-    missing_manifest = resources_path is None or not resources_path.is_file()
-    manifest, resources = ({}, {}) if missing_manifest else _load_validation_resource_manifest(resources_path)
-    cache_root = str(manifest.get("cache_root") or "")
-    updated_cases: list[RealPaperEvaluationCase] = []
-    case_results: list[dict[str, Any]] = []
-    sources: dict[str, tuple[str, list[PaperChunkRecord]]] = {}
-    missing_resource = missing_manifest
+    from scholarflow_api.real_paper_sources import SourceError, fixed_source, read_manifest
+    from scholarflow_api.real_paper_splits import split_report, validate_splits, work_groups
+
+    manifest = read_manifest(resources_path) if resources_path and resources_path.is_file() else None
+    resources = {row.paper_id: row for row in manifest.resources} if manifest else {}
+    rows = list(resources.values())
+    validate_splits(dataset.cases, rows)
+    groups = work_groups(rows)
+    split_drift = False
+    if dataset.generation:
+        from scholarflow_api.real_paper_generation import frozen_dataset_id
+
+        split_drift = dataset.dataset_id != frozen_dataset_id(
+            dataset.generation.manifest_digest, dataset.target_case_count, dataset.cases,
+        )
+    sources = {}
+    original_cases = {}
+    updated_cases = []
+    case_results = []
     for case in dataset.cases:
         if case.development_status == "disabled":
             updated_cases.append(case)
-            case_results.append({"case_id": case.case_id, "status": "disabled", "errors": []})
+            case_results.append({"case_id": case.case_id, "status": "disabled", "outcome": "disabled", "errors": []})
             continue
-
         resource = resources.get(case.paper_id)
-        document_text = ""
+        errors = []
         match = None
-        errors: list[str] = []
-        available = False
+        outcome = "validated"
         if resource is None:
-            errors.append("fixed local resource manifest is missing" if missing_manifest
+            outcome = "missing_resource"
+            errors.append("fixed local resource manifest is missing" if not manifest
                           else "fixed local PDF resource is missing")
+        elif errors := _resource_identity_errors(case, resource.model_dump()):
+            outcome = "identity_mismatch"
         else:
-            errors.extend(_resource_identity_errors(case, resource))
-            path = _resolve_validation_resource_path(resource, resources_path, cache_root)
-            available = path.is_file()
-            if not available:
-                errors.append("fixed local PDF file is missing")
-        if not available:
-            missing_resource = True
-        elif not errors:
-            try:
-                if case.paper_id not in sources:
-                    sources[case.paper_id] = _fixed_source(case, resource, path)
-                document_text, chunks = sources[case.paper_id]
-                if case.answerable:
-                    match, anchor_errors = _locate_development_excerpt(case, chunks)
-                    errors.extend(anchor_errors)
-            except (OSError, ValueError) as error:
-                errors.append(str(error))
-            if document_text:
-                errors.extend(_development_label_errors(case, document_text))
+            if case.paper_id not in sources:
+                try:
+                    sources[case.paper_id] = fixed_source(resource, resources_path, manifest.cache_root)
+                except SourceError as error:
+                    sources[case.paper_id] = error
+            source = sources[case.paper_id]
+            if isinstance(source, SourceError):
+                outcome = source.reason
+                errors.append(str(source))
+            elif _unsupported_evidence(case):
+                outcome = "unsupported_evidence"
+                errors.append("plain text cannot verify the declared evidence type or structured locator")
+            else:
+                if case.answerable or case.evidence_excerpt:
+                    match, errors = _locate_development_excerpt(case, source.chunks)
+                if errors:
+                    outcome = "ambiguous" if any("ambiguous" in err for err in errors) else "invalid_locator"
+                if split_drift:
+                    errors.append("generated dataset no longer matches frozen case IDs, target and split assignment")
+                if dataset.generation or case.generation_rule or dataset.dataset_id.startswith("fixed-pdf-"):
+                    from scholarflow_api.real_paper_generation import discover_for_source, frozen_label_matches
+
+                    if case.paper_id not in original_cases:
+                        originals, _ = discover_for_source(resource, source.text, groups[case.paper_id])
+                        original_cases[case.paper_id] = {row.case_id: row for row in originals}
+                    if not frozen_label_matches(case, original_cases[case.paper_id].get(case.case_id)):
+                        errors.append("generated case does not match frozen source-derived question and labels")
+                errors.extend(_development_label_errors(case, source.text, all_pages=source.all_pages))
+                if errors and outcome == "validated":
+                    outcome = "invalid_label"
         payload = case.model_dump(mode="json")
         if errors:
             payload.update(
-                development_status="invalid" if available else "generated",
+                development_status="generated" if outcome == "missing_resource" else "invalid",
                 validation_errors=list(dict.fromkeys(errors)),
             )
         else:
-            if match:
+            if match and case.answerable:
                 payload["evidence_excerpt_hash"] = match["evidence_excerpt_hash"]
                 payload["acceptable_source_anchors"] = [{
                     "paper_id": case.paper_id, "paper_version": case.paper_version,
@@ -1471,7 +1519,7 @@ def validate_development_sources(
         updated = RealPaperEvaluationCase.model_validate(payload)
         updated_cases.append(updated)
         case_results.append({
-            "case_id": case.case_id, "status": updated.development_status,
+            "case_id": case.case_id, "status": updated.development_status, "outcome": outcome,
             "errors": updated.validation_errors, "source_match": match,
         })
 
@@ -1479,49 +1527,25 @@ def validate_development_sources(
         "schema_version": REAL_PAPER_DATASET_SCHEMA_VERSION, "cases": updated_cases,
     })
     validated_count = len(evaluation_cases(updated_dataset))
-    candidates = sum(case.development_status != "disabled" for case in dataset.cases)
+    candidates = [case for case in dataset.cases if case.development_status != "disabled"]
+    outcomes = Counter(row["outcome"] for row in case_results)
+    updated_dataset._source_validation_digest = validation_digest(updated_dataset)
     return updated_dataset, {
         "status": (
-            "complete" if validated_count and validated_count == candidates
+            "complete" if validated_count and validated_count == len(candidates)
             else "partial" if validated_count
-            else "blocked_missing_resources" if missing_resource
+            else "blocked_missing_resources" if not manifest or outcomes["missing_resource"]
             else "no_validated_cases"
         ),
         "validated_count": validated_count,
+        "dataset_digest": updated_dataset._source_validation_digest,
+        "candidate_count": len(candidates),
+        "by_outcome": dict(sorted(outcomes.items())),
+        "validated_coverage": split_report(evaluation_cases(updated_dataset), rows),
+        "candidate_coverage": split_report(candidates, rows),
         "target_case_count": updated_dataset.target_case_count,
         "case_results": case_results,
     }
-
-
-def _load_validation_resource_manifest(
-    resources_path: Path,
-) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
-    manifest = json.loads(resources_path.read_text(encoding="utf-8"))
-    if not isinstance(manifest, dict):
-        raise ValueError("real-paper resource manifest must be an object")
-    if manifest.get("schema_version") != "real_paper_resources.v1":
-        raise ValueError("unsupported real-paper resource manifest schema_version")
-    rows = manifest.get("resources")
-    if not isinstance(rows, list) or not rows:
-        raise ValueError("real-paper resource manifest requires resources")
-    resources: dict[str, dict[str, Any]] = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            raise ValueError("each real-paper resource must be an object")
-        paper_id = str(row.get("paper_id") or "").strip()
-        if not paper_id:
-            raise ValueError("real-paper resource requires paper_id")
-        if paper_id in resources:
-            raise ValueError(f"duplicate real-paper resource paper_id: {paper_id}")
-        if not any(
-            str(row.get(field) or "").strip()
-            for field in ("doi", "arxiv_id", "openalex_id")
-        ):
-            raise ValueError(
-                f"real-paper resource requires DOI, arXiv ID, or OpenAlex ID: {paper_id}"
-            )
-        resources[paper_id] = row
-    return manifest, resources
 
 
 def _resource_identity_errors(
@@ -1539,26 +1563,9 @@ def _resource_identity_errors(
     return [
         f"resource {field} does not match case"
         for field, value in expected.items()
-        if str(resource.get(field) or "").strip() != str(value).strip()
+        if (str(resource.get(field) or "").strip().lower() if field == "sha256"
+            else str(resource.get(field) or "").strip()) != str(value).strip()
     ]
-
-
-def _resolve_validation_resource_path(
-    resource: dict[str, Any],
-    manifest_path: Path,
-    cache_root: str,
-) -> Path:
-    local_path = str(resource.get("local_path") or "").strip()
-    if local_path:
-        candidate = Path(local_path).expanduser()
-        return candidate.resolve() if candidate.is_absolute() else (manifest_path.parent / candidate).resolve()
-    identifier = str(resource.get("cache_identifier") or "").strip()
-    root = Path(cache_root).expanduser()
-    resolved_root = root.resolve() if root.is_absolute() else (manifest_path.parent / root).resolve()
-    candidate = (resolved_root / identifier).resolve()
-    if candidate != resolved_root and resolved_root not in candidate.parents:
-        return Path("/__invalid_resource_escape__")
-    return candidate
 
 
 _NON_REPORT = re.compile(
@@ -1568,14 +1575,16 @@ _NON_REPORT = re.compile(
 )
 
 
-def _refusal_label_errors(case: RealPaperEvaluationCase, document_text: str) -> list[str]:
+def _refusal_label_errors(
+    case: RealPaperEvaluationCase, document_text: str, all_pages: list[str] | None = None,
+) -> list[str]:
     """Probe hits can disqualify a case. Probe misses never certify a negative."""
     errors = []
     if case.direct_support_found or case.acceptable_citations or case.acceptable_source_anchors:
         errors.append("refusal case contains annotated direct support evidence")
     if not any(term.strip() for term in case.refusal_probe_terms):
         errors.append("refusal case has no deterministic refusal_probe_terms")
-    normalized = _norm(document_text)
+    normalized = _norm("\n".join(all_pages) if all_pages else document_text)
     for term in case.refusal_probe_terms:
         if _norm(term) and _norm(term) in normalized:
             errors.append(f"refusal probe found direct support text: {term}")
@@ -1584,16 +1593,20 @@ def _refusal_label_errors(case: RealPaperEvaluationCase, document_text: str) -> 
     scope = {*focus.metrics, *focus.conditions, *focus.entities, *facts.reference_terms(case.question)}
     explicit = False
     blocks = parse_located_text_blocks(document_text)
-    if {b.page for b in blocks} != set(range(1, case.source_page_count + 1)):
+    if all_pages is None and {b.page for b in blocks} != set(range(1, case.source_page_count + 1)):
         errors.append("refusal evidence incomplete: not all pages have locatable text")
-    for block in blocks:
-        for sentence in evidence_sentences(block.text):
+    # A witness must be locatable in the index. Unranked text may only veto it.
+    checks = [(b.text, b.page == case.page and normalize_section(b.section) == case.normalized_section)
+              for b in blocks]
+    checks.extend((text, False) for text in all_pages or [])
+    for text, in_scope in checks:
+        for sentence in evidence_sentences(normalize_inline_text(text)):
             for clause in facts.fact_clauses(sentence):
                 if not scope or not all(_contains_term(clause, term) for term in scope):
                     continue
                 if (_NON_REPORT.search(clause) and not facts.measurements(clause)
                         and not re.search(r"\b(?:and|only|except|unless)\b|仅|除了", clause)):
-                    if block.page == case.page and normalize_section(block.section) == case.normalized_section:
+                    if in_scope and (not case.evidence_excerpt or _norm(case.evidence_excerpt) == _norm(sentence)):
                         explicit = True
                 else:
                     errors.append("refusal conflicts with possible evidence in the same question scope")
@@ -1633,12 +1646,14 @@ def _source_supports_gold(case: RealPaperEvaluationCase, scope: set[str]) -> boo
 def _development_label_errors(
     case: RealPaperEvaluationCase,
     document_text: str,
+    *,
+    all_pages: list[str] | None = None,
 ) -> list[str]:
     errors: list[str] = []
     if not expected_answer_matches_gold(case):
         errors.append("answer_expectation does not match gold_claim under its comparator")
     if not case.answerable:
-        return errors + _refusal_label_errors(case, document_text)
+        return errors + _refusal_label_errors(case, document_text, all_pages)
 
     if case.expected_answer and not answer_matches_expected(case, case.expected_answer):
         errors.append("expected_answer disagrees with answer_expectation")
@@ -1682,6 +1697,13 @@ def _print_json(payload: Any) -> None:
     print(json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True))
 
 
+def _new_artifact(path: Path) -> Path:
+    output = path.resolve()
+    if Path("/private/tmp") not in output.parents or output.exists() or path.is_symlink():
+        raise ValueError("generation and validation require a new output under /private/tmp")
+    return output
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         description="Validate and manage auditable ScholarFlow real-paper annotations."
@@ -1690,9 +1712,14 @@ def main(argv: list[str] | None = None) -> None:
     for name in ("validate", "coverage", "disagreements", "split-check"):
         command = subparsers.add_parser(name)
         command.add_argument("--cases", type=Path, required=True)
-        if name == "validate":
+        if name in {"validate", "coverage", "split-check"}:
             command.add_argument("--resources", type=Path)
+        if name == "validate":
             command.add_argument("--output", type=Path)
+    generate = subparsers.add_parser("generate", help="Freeze candidates from an explicit local PDF manifest.")
+    generate.add_argument("--resources", type=Path, required=True)
+    generate.add_argument("--output", type=Path, required=True)
+    generate.add_argument("--target", type=int, default=75)
     promote = subparsers.add_parser("promote")
     promote.add_argument("--cases", type=Path, required=True)
     promote.add_argument("--case-id", required=True)
@@ -1700,6 +1727,20 @@ def main(argv: list[str] | None = None) -> None:
     args = parser.parse_args(argv)
 
     try:
+        if args.command == "generate":
+            from scholarflow_api.real_paper_generation import generate_dataset
+
+            if not args.resources.is_file():
+                _print_json({"status": "blocked_missing_resources", "candidate_count": 0,
+                             "validated_count": 0, "reason": "fixed local resource manifest is missing"})
+                raise SystemExit(2)
+            output = _new_artifact(args.output)
+            generated = generate_dataset(args.resources, args.target)
+            write_real_paper_dataset(generated, output)
+            _print_json({"status": "generated" if generated.cases else "no_candidates",
+                         "candidate_count": len(generated.cases), "validated_count": 0,
+                         "generation": generated.generation.model_dump(), "coverage": coverage_report(generated)})
+            return
         dataset = load_real_paper_dataset(args.cases, allow_unreviewed=True)
         if args.command == "validate":
             validated_dataset, source_validation = validate_development_sources(
@@ -1709,10 +1750,7 @@ def main(argv: list[str] | None = None) -> None:
             coverage = coverage_report(validated_dataset)
             readiness_errors = validate_dataset_for_evaluation(validated_dataset)
             if args.output:
-                output = args.output.resolve()
-                if Path("/private/tmp") not in output.parents:
-                    raise ValueError("development validation output must be under /private/tmp")
-                write_real_paper_dataset(validated_dataset, output)
+                write_real_paper_dataset(validated_dataset, _new_artifact(args.output))
             _print_json(
                 {
                     "structurally_valid": True,
@@ -1724,14 +1762,21 @@ def main(argv: list[str] | None = None) -> None:
                 }
             )
         elif args.command == "coverage":
-            _print_json(coverage_report(dataset))
+            checked, validation = validate_development_sources(dataset, args.resources)
+            _print_json({**coverage_report(checked), "source_validation": validation})
         elif args.command == "disagreements":
             rows = unresolved_disagreements(dataset)
             _print_json({"count": len(rows), "cases": rows})
         elif args.command == "split-check":
+            from scholarflow_api.real_paper_splits import split_report, validate_splits
+            from scholarflow_api.real_paper_sources import read_manifest
+
+            resources = read_manifest(args.resources).resources if args.resources else []
+            validate_splits(dataset.cases, resources)
             _print_json(
                 {
                     "valid": True,
+                    **split_report(dataset.cases, resources),
                     "paper_count": len({case.paper_id for case in dataset.cases}),
                     "by_split": coverage_report(dataset)["by_split"],
                 }

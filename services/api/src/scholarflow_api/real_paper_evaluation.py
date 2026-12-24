@@ -26,6 +26,7 @@ from scholarflow_api.real_paper_dataset import (
     load_real_paper_dataset as load_audited_real_paper_dataset,
     real_paper_dataset_json_schema,
     validate_dataset_for_evaluation,
+    validation_digest,
 )
 
 
@@ -212,6 +213,9 @@ def evaluate_real_paper_predictions(
         )
 
     trusted_system_run = predictions.prediction_source == "offline_system_run"
+    if (trusted_system_run and dataset.evaluation_tier == "development_benchmark"
+            and dataset._source_validation_digest != validation_digest(dataset)):
+        raise ValueError("development scoring requires current source validation of the unchanged dataset")
     aggregate = _evaluate_cases(
         selected_cases,
         prediction_map,
@@ -219,6 +223,10 @@ def evaluate_real_paper_predictions(
         trusted_system_run=trusted_system_run,
     )
     groups = {
+        "by_split": _grouped_metrics(
+            selected_cases, prediction_map, key=lambda case: case.split,
+            recall_k=recall_k, trusted_system_run=trusted_system_run,
+        ),
         "by_domain": _grouped_metrics(
             selected_cases,
             prediction_map,

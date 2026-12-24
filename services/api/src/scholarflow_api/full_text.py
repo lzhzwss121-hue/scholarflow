@@ -748,6 +748,12 @@ def is_public_ip_address(address: ipaddress.IPv4Address | ipaddress.IPv6Address)
 
 
 def extract_research_text_from_pdf(payload: bytes) -> tuple[str, int]:
+    pages = extract_pdf_pages(payload)
+    return select_research_text(pages, PDF_MAX_TEXT_CHARS), len(pages)
+
+
+def extract_pdf_pages(payload: bytes) -> list[str]:
+    """Normalized text before research ranking, margin removal or character truncation."""
     try:
         from pypdf import PdfReader
     except ImportError as error:  # pragma: no cover - exercised only in incomplete installations.
@@ -775,7 +781,7 @@ def extract_research_text_from_pdf(payload: bytes) -> tuple[str, int]:
     except Exception as error:  # noqa: BLE001 - convert parser failures into a truthful status.
         raise FullTextFetchError("parse_failed", f"PDF 文本解析失败：{error}") from error
 
-    return select_research_text(pages, PDF_MAX_TEXT_CHARS), len(pages)
+    return pages
 
 
 def select_research_text(pages: list[str], max_chars: int) -> str:
