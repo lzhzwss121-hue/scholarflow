@@ -466,6 +466,10 @@ def fixture_registry_factory(
         payload = {
             "schema_version": REPORT_SCHEMA_VERSION,
             "run_kind": REPORT_KIND,
+            "run_id": context.run_id,
+            "project_id": context.project["id"],
+            "artifact_role": "report_draft",
+            "producer": "save_artifact",
             "answer": synthesis.answer,
             "claim_drafts": synthesis.claim_drafts,
             "evidence_status": {

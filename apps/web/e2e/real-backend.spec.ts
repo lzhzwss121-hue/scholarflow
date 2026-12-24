@@ -156,6 +156,60 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
   expect(coreApiResponses.some((item) => item.path.includes("/research-decisions") && item.status === 201)).toBe(true);
 });
 
+test("real worker publishes one bound Agent report and reload does not replay it", async ({ page, request }) => {
+  const projectResponse = await request.post(`${API_BASE_URL}/projects`, { data: {
+    title: "Agent report consistency", keyword: "object hallucination evidence faithfulness",
+  } });
+  expect(projectResponse.status()).toBe(201);
+  const project = await projectResponse.json();
+  await page.goto("/#dashboard");
+  await page.getByLabel("项目", { exact: true }).selectOption(project.id);
+  const panel = page.locator(".agent-run-panel");
+  await panel.getByRole("textbox", { name: "任务" }).fill("Review object hallucination evidence faithfulness.");
+  const planned = page.waitForResponse(response => response.url() === `${API_BASE_URL}/agent/plan`);
+  await panel.getByRole("button", { name: "生成计划", exact: true }).click();
+  const plan = await (await planned).json();
+  const runUrl = `${API_BASE_URL}/agent/runs/${plan.run_id}`;
+  let executions = 0;
+  let polls = 0;
+  page.on("request", req => {
+    if (req.url() === runUrl && req.method() === "GET") polls++;
+    if (req.url() === runUrl + "/execute" && req.method() === "POST") executions++;
+  });
+  await panel.getByRole("button", { name: "确认执行", exact: true }).click();
+  await expect(panel.getByTestId("agent-run-current-tool")).toContainText("最终状态：", { timeout: 45000 });
+  const status = await (await request.get(runUrl)).json();
+  expect(status).toMatchObject({
+    run_id: plan.run_id, project_id: project.id, plan_artifact_id: plan.artifact.id, report_status: "final",
+  });
+  expect(status.artifact.id).toBe(status.result_artifact_id);
+  expect(status.artifact_refs).not.toContainEqual(expect.objectContaining({ id: status.artifact.id }));
+  const report = JSON.parse(status.artifact.content_json);
+  expect(report).toMatchObject({
+    run_id: plan.run_id, project_id: project.id, status: status.status, producer: "save_artifact",
+    artifact_role: "final_report", result_artifact_id: status.result_artifact_id,
+    summary_metrics: status.summary_metrics, plan: { steps: status.steps },
+  });
+  expect(status.artifact.content_markdown).toContain(`Status: ${status.status}`);
+  const { evidence_status, experiment_status } = status.summary_metrics;
+  expect(status.artifact.content_markdown).toContain(`Evidence: ${evidence_status} · Experiment readiness: ${experiment_status}`);
+  const beforeReload = polls;
+  for (const reload of [false, true]) {
+    if (reload) await page.reload();
+    await expect(panel.getByTestId("agent-report")).toHaveText(`最终报告：${status.artifact.title}`);
+    await expect(panel.locator(".run-status")).toHaveText(status.status);
+    await expect(panel.getByTestId("agent-evidence")).toContainText(evidence_status);
+    await expect(panel.getByTestId("agent-experiment")).toContainText(experiment_status);
+    await expect(panel.locator(".agent-plan-row")).toHaveCount(status.steps.length);
+    for (const [index, step] of status.steps.entries()) {
+      await expect(panel.locator(".agent-plan-row").nth(index)).toContainText(`${step.tool} · ${step.status}`);
+    }
+  }
+  await page.waitForTimeout(1700);
+  expect(polls).toBe(beforeReload + 1);
+  expect(executions).toBe(1);
+});
+
 function buildResearchPdf(): Buffer {
   const pageTexts = [
     [

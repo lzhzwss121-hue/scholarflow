@@ -23,7 +23,6 @@ from scholarflow_api.api_helpers import (
     artifact_ref,
     build_warning_summary_metrics,
     collect_agent_summary_metrics,
-    fetch_artifact_dict,
     fetch_project_dict,
     infer_agent_paper_count,
     infer_tool_summary_metrics,
@@ -31,7 +30,7 @@ from scholarflow_api.api_helpers import (
     output_summary,
 )
 from scholarflow_api.database import get_connection, utc_now
-from scholarflow_api.jobs.models import DurableJob
+from scholarflow_api.jobs.models import DurableJob, JobCancelled, LeaseLost
 from scholarflow_api.jobs.repository import cancel_job, enqueue_job
 from scholarflow_api.literature import LOW_RECALL_THRESHOLD
 from scholarflow_api.repositories.agent_run_repository import (
@@ -61,6 +60,9 @@ from scholarflow_api.services.agent_plan_service import (
 )
 from scholarflow_api.services.agent_tool_service import (
     build_agent_tool_registry,
+)
+from scholarflow_api.services.agent_report_service import (
+    publish_report, report_row, resolve_report, saved_report_id,
 )
 from scholarflow_api.services.plan_revision_service import (
     apply_accepted_plan_revision,
@@ -149,11 +151,7 @@ def memory_step_status(hit_count: int, warnings: list[str]) -> str:
 
 
 def experiment_step_status(status: str) -> str:
-    if status == "blocked":
-        return "blocked"
-    if status == "partial":
-        return "partial"
-    return "complete"
+    return {"ready": "complete", "partial": "partial"}.get(status, "blocked")
 
 
 def unique_strings(values: list[str]) -> list[str]:
@@ -297,11 +295,7 @@ def agent_workflow_steps(
 
     literature_output = outputs.get("literature_search")
     if isinstance(literature_output, dict):
-        papers = (
-            literature_output.get("papers")
-            if isinstance(literature_output.get("papers"), list)
-            else []
-        )
+        count = int(literature_output.get("paper_count", len(literature_output.get("papers") or [])))
         errors = [
             str(error)
             for error in literature_output.get("errors", []) or []
@@ -323,17 +317,17 @@ def agent_workflow_steps(
             workflow_step_state(
                 step_id="paper-table",
                 status=literature_step_status(
-                    len(papers),
+                    count,
                     errors,
                     coverage,
                 ),
                 label="Paper Table",
                 summary=(
-                    f"{coverage.get('candidate_count', len(papers))} "
+                    f"{coverage.get('candidate_count', count)} "
                     "candidates / "
-                    f"{coverage.get('eligible_count', coverage.get('returned_count', len(papers)))} "
+                    f"{coverage.get('eligible_count', coverage.get('returned_count', count))} "
                     "eligible / "
-                    f"{coverage.get('returned_count', len(papers))} "
+                    f"{coverage.get('returned_count', count)} "
                     "returned / "
                     f"{coverage.get('truncated_count', 0)} truncated / "
                     f"{coverage.get('off_topic_count', 0)} "
@@ -518,6 +512,25 @@ def current_agent_tool(plan: dict) -> str:
     return ""
 
 
+def _guard_agent_write(connection: Any, run_id: str, execution: Any) -> None:
+    """Fence the write in the transaction that commits tool effects or a terminal snapshot."""
+    if not connection.in_transaction:
+        connection.execute("BEGIN IMMEDIATE")
+    row = fetch_agent_run_dict(connection, run_id)
+    if row["status"] in TERMINAL_AGENT_RUN_STATUSES:
+        raise LeaseLost(f"Agent run {run_id} is already terminal")
+    if getattr(execution, "worker_id", None):
+        job = connection.execute(
+            """SELECT cancellation_requested FROM jobs WHERE id=? AND project_id=?
+               AND status='running' AND lease_owner=? AND lease_until > ?""",
+            (run_id, row["project_id"], execution.worker_id, utc_now()),
+        ).fetchone()
+        if job is None or execution.job_id != run_id:
+            raise LeaseLost(f"Agent worker lost its lease for {run_id}")
+        if job["cancellation_requested"] or row["cancellation_requested"]:
+            raise JobCancelled(f"Agent run {run_id} cancelled")
+
+
 def persist_agent_run_progress(
     connection: Any,
     run_id: str,
@@ -530,10 +543,17 @@ def persist_agent_run_progress(
     result_artifact_id: str | None = None,
     warnings: list[str] | None = None,
     run_status_summary: str | None = None,
+    execution: Any = None,
+    commit: bool = True,
 ) -> None:
-    papers = papers or []
-    artifacts = artifacts or []
-    outputs = outputs or {}
+    if execution is not None:
+        _guard_agent_write(connection, run_id, execution)
+    papers = papers if papers is not None else plan.get("papers", [])
+    artifacts = artifacts if artifacts is not None else plan.get("artifact_refs", [])
+    # Cancellation/failure callbacks have no new observations. Keep the last
+    # workflow snapshot, including the per-step artifact references.
+    preserve_workflow = outputs is None and isinstance(plan.get("workflow_steps"), list)
+    outputs = outputs if outputs is not None else _restored_tool_outputs(plan)
     updated_at = utc_now()
     run_summary = agent_run_summary(
         plan,
@@ -541,13 +561,12 @@ def persist_agent_run_progress(
         len(papers),
         artifacts,
     )
-    workflow_steps = agent_workflow_steps(
-        outputs,
-        artifacts,
-        updated_at,
-    )
+    history = plan.setdefault("execution_warnings", [])
+    for message in warnings or []:
+        if message and message not in history:
+            history.append(message)
     raw_warnings = [
-        *(warnings or []),
+        *history,
         *[str(item) for item in run_summary["warnings"]],
     ]
     merged_warnings = unique_strings(raw_warnings)
@@ -579,10 +598,20 @@ def persist_agent_run_progress(
     summary_metrics.update(
         build_warning_summary_metrics(raw_warnings)
     )
+    summary_metrics["evidence_status"] = _evidence_status(outputs)
+    summary_metrics["experiment_status"] = (
+        outputs["research_decision"].get("experiment_status") or "unknown"
+        if "research_decision" in outputs else "not_run"
+    )
+    plan["status"] = status
+    plan["result_artifact_id"] = result_artifact_id
     plan["summary_metrics"] = summary_metrics
     plan["warnings"] = merged_warnings
     plan["artifact_refs"] = serialize_artifact_refs(artifacts)
-    plan["workflow_steps"] = serialize_workflow_steps(workflow_steps)
+    if not preserve_workflow:
+        plan["workflow_steps"] = serialize_workflow_steps(
+            agent_workflow_steps(outputs, artifacts, updated_at)
+        )
     plan["run_status_summary"] = summary_text
     plan["paper_count"] = len(papers)
     plan["current_tool"] = active_tool
@@ -599,10 +628,8 @@ def persist_agent_run_progress(
         )
     plan["last_heartbeat"] = updated_at
     plan["updated_at"] = updated_at
-    if outputs:
-        plan["tool_outputs"] = output_summary(outputs)
-    if papers:
-        plan["papers"] = papers
+    plan["tool_outputs"] = output_summary(outputs)
+    plan["papers"] = papers
 
     update_agent_run_progress(
         connection,
@@ -612,7 +639,8 @@ def persist_agent_run_progress(
         result_artifact_id=result_artifact_id,
         updated_at=updated_at,
     )
-    connection.commit()
+    if commit:
+        connection.commit()
 
 
 def fetch_agent_run_dict(connection: Any, run_id: str) -> dict:
@@ -643,20 +671,10 @@ def agent_status_response_from_run(
         if isinstance(plan.get("steps"), list)
         else []
     )
-    artifact = None
-    result_artifact_id = run_dict.get("result_artifact_id")
-    if result_artifact_id:
-        artifact_dict = fetch_artifact_dict(
-            connection,
-            str(result_artifact_id),
-        )
-        artifact = Artifact.model_validate(artifact_dict)
+    report_status, artifact_dict = resolve_report(connection, run_dict, plan)
+    artifact = Artifact.model_validate(artifact_dict) if artifact_dict else None
 
-    artifact_refs_payload = (
-        plan.get("artifact_refs")
-        if isinstance(plan.get("artifact_refs"), list)
-        else []
-    )
+    artifact_refs_payload = _intermediate_refs(connection, run_dict, plan)
     workflow_steps_payload = (
         plan.get("workflow_steps")
         if isinstance(plan.get("workflow_steps"), list)
@@ -669,6 +687,10 @@ def agent_status_response_from_run(
     )
     return AgentRunStatusResponse(
         run_id=str(run_dict["id"]),
+        project_id=run_dict["project_id"],
+        plan_artifact_id=run_dict.get("plan_artifact_id"),
+        report_status=report_status,
+        result_artifact_id=artifact.id if artifact else None,
         agent_label=BOUNDED_AGENT_LABEL,
         execution_mode=str(
             plan.get("execution_mode") or "deterministic_tool_graph"
@@ -706,7 +728,7 @@ def agent_status_response_from_run(
         run_status_summary=str(
             plan.get("run_status_summary") or ""
         ),
-        current_tool=str(
+        current_tool="" if run_dict["status"] in TERMINAL_AGENT_RUN_STATUSES else str(
             plan.get("current_tool") or current_agent_tool(plan)
         ),
         papers=[
@@ -715,8 +737,7 @@ def agent_status_response_from_run(
             if isinstance(paper, dict)
         ],
         paper_count=int(
-            plan.get("paper_count")
-            or infer_agent_paper_count(
+            plan["paper_count"] if "paper_count" in plan else infer_agent_paper_count(
                 plan,
                 (
                     plan.get("papers", [])
@@ -749,6 +770,10 @@ def execute_response_from_status(
 ) -> AgentExecuteResponse:
     return AgentExecuteResponse(
         run_id=status.run_id,
+        project_id=status.project_id,
+        plan_artifact_id=status.plan_artifact_id,
+        result_artifact_id=status.result_artifact_id,
+        report_status=status.report_status,
         agent_label=status.agent_label,
         execution_mode=status.execution_mode,
         model_call=status.model_call,
@@ -780,44 +805,11 @@ def mark_queued_agent_steps_cancelled(plan: dict) -> None:
             step["status"] = "cancelled"
 
 
-def fail_agent_run_step(
-    connection: Any,
-    run_dict: dict,
-    run_id: str,
-    plan: dict,
-    step: dict,
-    tool_name: str,
-    error: object,
-) -> None:
-    error_message = (
-        error.detail
-        if isinstance(error, HTTPException)
-        else str(error)
-    )
-    error_message = error_message or error.__class__.__name__
-    failed_at = utc_now()
-    mark_plan_step_by_id(
-        plan,
-        step.get("id", ""),
-        "failed",
-    )
-    update_agent_run_progress(
-        connection,
-        run_id=run_id,
-        status="failed",
-        plan=plan,
-        result_artifact_id=None,
-        updated_at=failed_at,
-    )
-    insert_tool_event(
-        connection,
-        run_dict["session_id"],
-        tool_name or "unknown_tool",
-        "failed",
-        error_message[:500],
-        failed_at,
-    )
-    connection.commit()
+def _active_run_for_callback(connection: Any, run_id: str) -> dict | None:
+    """A delayed worker callback cannot replace an already committed outcome."""
+    connection.execute("BEGIN IMMEDIATE")
+    run = fetch_agent_run_dict(connection, run_id)
+    return None if run["status"] in TERMINAL_AGENT_RUN_STATUSES else run
 
 
 def run_agent_loop_background(run_id: str) -> None:
@@ -826,7 +818,9 @@ def run_agent_loop_background(run_id: str) -> None:
     except Exception as error:  # noqa: BLE001
         try:
             with get_connection() as connection:
-                run_dict = fetch_agent_run_dict(connection, run_id)
+                run_dict = _active_run_for_callback(connection, run_id)
+                if run_dict is None:
+                    return
                 plan = parse_agent_plan(run_dict["plan_json"])
                 for step in plan.get("steps", []) or []:
                     if (
@@ -844,6 +838,7 @@ def run_agent_loop_background(run_id: str) -> None:
                         f"Bounded Research Agent run failed: {error}"
                     ],
                     run_status_summary=f"failed: {error}",
+                    commit=False,
                 )
                 insert_tool_event(
                     connection,
@@ -921,6 +916,9 @@ def restore_bounded_checkpoint(
     )
     if checkpoint_state is None:
         return
+    if any(not plan.get(key) or checkpoint_plan.get(key) != plan[key]
+           for key in ("run_id", "project_id")):
+        return
     current = _bounded_state(plan)
     checkpoint_progress = (
         int(checkpoint_state.get("steps_executed") or 0),
@@ -938,12 +936,16 @@ def restore_bounded_checkpoint(
     )
     if checkpoint_progress <= current_progress:
         return
-    plan["bounded_agent"] = sanitize_agent_payload(checkpoint_state)
+    # Checkpoints contain already-sanitized observations. Applying the LLM
+    # prompt depth/length limits here would truncate the recoverable trace.
+    plan["bounded_agent"] = checkpoint_state
     for key in (
         "steps",
         "tool_outputs",
         "papers",
         "artifact_refs",
+        "report_status",
+        "execution_mode",
         "summary_metrics",
         "workflow_steps",
         "warnings",
@@ -954,26 +956,47 @@ def restore_bounded_checkpoint(
 
 
 def _restored_tool_outputs(plan: dict[str, Any]) -> dict[str, Any]:
-    step_by_tool = {
-        str(step.get("tool") or ""): step
-        for step in plan.get("steps", []) or []
-        if isinstance(step, dict)
-    }
-    if not isinstance(plan.get("tool_outputs"), dict):
+    """Restore actual observations only; older snapshots fabricated empty tools."""
+    recorded = plan.get("tool_outputs")
+    if not isinstance(recorded, dict):
         return {}
-    restored: dict[str, Any] = {}
-    for key, value in plan["tool_outputs"].items():
+    restored = {}
+    for step in plan.get("steps") or []:
+        if not isinstance(step, dict):
+            continue
+        tool = step.get("tool")
+        value = recorded.get(tool)
         if not isinstance(value, dict) or not value:
             continue
-        step = step_by_tool.get(str(key), {})
-        step_status = str(step.get("status") or "done")
-        metrics = step.get("metrics") if isinstance(step.get("metrics"), dict) else {}
-        is_retry_observation = (
-            str(metrics.get("tool_result_status") or "") == "retryable_error"
-        )
-        if step_status in {"done", "partial", "blocked", "failed"} or is_retry_observation:
-            restored[str(key)] = value
+        outcome = (step.get("metrics") or {}).get("tool_result_status")
+        if step.get("status") in {"done", "partial", "blocked", "failed"} or outcome == "retryable_error":
+            if outcome or (not plan.get("report_status") and step.get("status") == "done"):
+                restored[tool] = dict(value)
     return restored
+
+
+def _intermediate_refs(connection: Any, run: dict, plan: dict) -> list[dict]:
+    """Refs must be backed by an actual non-report observation from this run."""
+    ids = set()
+    for tool, data in _restored_tool_outputs(plan).items():
+        if tool not in {"save_artifact", "update_timeline", "create_plan"}:
+            ids.add(data.get("artifact_id"))
+            ids.update(data.get("artifact_ids") or [])
+    ids.difference_update({None, "", run.get("plan_artifact_id"), run.get("result_artifact_id"), saved_report_id(plan)})
+    ordered = list(dict.fromkeys(
+        item["id"] for item in plan.get("artifact_refs") or []
+        if isinstance(item, dict) and item.get("id") in ids
+    ))
+    if not ordered:
+        return []
+    rows = connection.execute(
+        """SELECT id, title, kind, created_at FROM artifacts
+           WHERE project_id=? AND id IN (SELECT value FROM json_each(?))
+             AND (idempotency_key IS NULL OR idempotency_key=? || kind || ':' || title)""",
+        (run["project_id"], json.dumps(ordered), f"job:{run['id']}:"),
+    )
+    by_id = {row["id"]: dict(row) for row in rows}
+    return [by_id[key] for key in ordered if key in by_id]
 
 
 def _build_agent_context(
@@ -982,38 +1005,27 @@ def _build_agent_context(
     project: dict[str, Any],
     plan: dict[str, Any],
 ) -> ToolContext:
-    papers = [
-        item for item in plan.get("papers", [])
-        if isinstance(item, dict)
-    ] if isinstance(plan.get("papers"), list) else []
     outputs = _restored_tool_outputs(plan)
-    artifacts: list[dict[str, Any]] = []
-    for ref in plan.get("artifact_refs", []) or []:
-        if not isinstance(ref, dict) or not ref.get("id"):
+    artifacts = {}
+    for ref in _intermediate_refs(connection, run_dict, plan):
+        artifacts[ref["id"]] = ref
+    saved_id = saved_report_id(plan)
+    if not report_row(connection, run_dict, saved_id, "report_draft"):
+        saved_id = None
+    # Restore only references produced by each observation, never the last file.
+    for name, data in outputs.items():
+        if name in {"save_artifact", "update_timeline"}:
             continue
-        artifact = fetch_artifact_dict(connection, str(ref["id"]))
-        if artifact is not None:
-            artifacts.append(artifact)
-    context = ToolContext(
-        run_id=str(run_dict["id"]),
-        project=project,
-        task=str(run_dict["task"]),
-        plan=plan,
-        papers=papers,
-        artifacts=artifacts,
-        outputs=outputs,
+        if data.get("artifact_id") in artifacts:
+            data["artifact"] = artifacts[data["artifact_id"]]
+        if "artifact_ids" in data:
+            data["artifacts"] = [artifacts[i] for i in data["artifact_ids"] if i in artifacts]
+    return ToolContext(
+        run_id=str(run_dict["id"]), project=project, task=str(run_dict["task"]), plan=plan,
+        papers=[p for p in plan.get("papers", []) if isinstance(p, dict)],
+        artifacts=list(artifacts.values()), outputs=outputs, artifact_id=saved_id,
+        summary_metrics={s["tool"]: s["metrics"] for s in plan["steps"] if s.get("metrics")},
     )
-    saved = outputs.get("save_artifact")
-    if isinstance(saved, dict) and saved.get("artifact_id"):
-        context.artifact_id = str(saved["artifact_id"])
-    elif artifacts:
-        run_artifacts = [
-            item for item in artifacts
-            if str(item.get("title") or "").startswith("agent_run_")
-        ]
-        if run_artifacts:
-            context.artifact_id = str(run_artifacts[-1].get("id") or "") or None
-    return context
 
 
 def _step_for_tool(plan: dict[str, Any], tool_name: str) -> dict[str, Any] | None:
@@ -1048,6 +1060,8 @@ def _eligible_agent_tools(
             continue
         tool = str(step.get("tool") or "")
         if tool == "create_plan" or not registry.has(tool):
+            continue
+        if context.artifact_id and tool != "update_timeline":
             continue
         if tool == "literature_search":
             eligible.append(tool)
@@ -1166,12 +1180,34 @@ def _append_agent_trace(
         del trace[:-100]
 
 
+def _execute_tool(connection: Any, registry: Any, tool: str, context: ToolContext, run: dict) -> ToolResult:
+    """Tool writes are committed together with their successful observation."""
+    try:
+        result = qualify_tool_result(registry.run(tool, context))
+        if tool == "save_artifact" and result.status == "success":
+            artifact_id = result.data.get("artifact_id")
+            if not report_row(connection, run, artifact_id, "report_draft"):
+                raise ValueError("save_artifact did not produce an owned report draft")
+        if result.status in {"retryable_error", "fatal_error"} or (
+            tool == "save_artifact" and result.status != "success"
+        ):
+            connection.rollback()
+        return result
+    except (LeaseLost, JobCancelled):
+        raise
+    except Exception as error:
+        connection.rollback()
+        fatal = isinstance(error, (ValueError, KeyError, PermissionError, HTTPException))
+        message = str(error) or error.__class__.__name__
+        return ToolResult(tool, "fatal_error" if fatal else "retryable_error", message, data={"errors": [message]})
+
+
 def _apply_tool_result(
     context: ToolContext,
     plan: dict[str, Any],
     result: ToolResult,
 ) -> dict[str, Any]:
-    context.outputs[result.tool] = result.data
+    context.outputs[result.tool] = {**result.data, "tool_result_status": result.status}
     metrics = result.summary_metrics or infer_tool_summary_metrics(result.data)
     metrics = {**metrics, "tool_result_status": result.status}
     context.summary_metrics[result.tool] = metrics
@@ -1179,14 +1215,17 @@ def _apply_tool_result(
     if isinstance(papers, list) and papers:
         context.papers = [item for item in papers if isinstance(item, dict)]
         plan["papers"] = context.papers
-    artifact = result.data.get("artifact")
-    if isinstance(artifact, dict):
-        context.artifacts.append(artifact)
-    artifacts = result.data.get("artifacts")
-    if isinstance(artifacts, list):
-        context.artifacts.extend(item for item in artifacts if isinstance(item, dict))
-    if result.data.get("artifact_id"):
-        context.artifact_id = str(result.data["artifact_id"])
+    if result.tool == "save_artifact" and result.status == "success":
+        context.artifact_id = result.data.get("artifact_id")
+        metrics["artifact_id"] = context.artifact_id
+        plan["report_status"] = "draft"
+    elif result.tool not in {"save_artifact", "update_timeline"}:
+        artifact = result.data.get("artifact")
+        if isinstance(artifact, dict):
+            context.artifacts.append(artifact)
+        artifacts = result.data.get("artifacts")
+        if isinstance(artifacts, list):
+            context.artifacts.extend(item for item in artifacts if isinstance(item, dict))
     step_status = {
         "success": "done",
         "partial": "partial",
@@ -1194,6 +1233,11 @@ def _apply_tool_result(
         "retryable_error": "queued",
         "fatal_error": "failed",
     }[str(result.status)]
+    # A deterministic retrieval can finish with a short candidate list.
+    # Keep its execution marker distinct from the partial business result.
+    if (result.tool == "literature_search" and result.status == "partial"
+            and plan.get("execution_mode") == "deterministic_tool_graph"):
+        step_status = "done"
     step = _step_for_tool(plan, result.tool)
     if step is not None:
         mark_plan_step_by_id(plan, str(step.get("id") or ""), step_status, metrics)
@@ -1213,7 +1257,7 @@ def _bounded_checkpoint(
         tool_name,
         progress,
         {
-            "execution_mode": "bounded_observe_reason_act",
+            "execution_mode": plan.get("execution_mode"),
             "bounded_agent": state,
             "plan": plan,
         },
@@ -1365,6 +1409,7 @@ def _attempt_plan_revision(
         str(run_dict["id"]),
         plan,
         "running",
+        execution=execution,
         outputs=context.outputs,
         papers=context.papers,
         artifacts=context.artifacts,
@@ -1390,17 +1435,22 @@ def _attempt_plan_revision(
     return stored_revision
 
 
-def _has_reliable_agent_evidence(context: ToolContext) -> bool:
-    memory = context.outputs.get("research_memory_query")
+def _evidence_status(outputs: dict) -> str:
+    memory = outputs.get("research_memory_query")
     if isinstance(memory, dict):
-        if str(memory.get("reliability_status") or "") == "no_reliable_hit":
-            return False
-        if int(memory.get("hit_count") or memory.get("memory_hit_count") or 0) > 0:
-            return True
-    direction = context.outputs.get("direction_review")
+        status = memory.get("reliability_status")
+        if (status in {"no_reliable_hit", "no_memory"} or memory.get("answer_status") == "blocked"
+                or memory.get("tool_result_status") in {"blocked", "retryable_error", "fatal_error"}):
+            return "no_reliable_hit"
+        if (memory.get("hit_count") or memory.get("memory_hit_count") or memory.get("raw_chunk_count")):
+            return "partial" if memory.get("answer_status") == "partial" else str(status or "unknown")
+        return "no_reliable_hit"
+    direction = outputs.get("direction_review")
     if isinstance(direction, dict) and int(direction.get("relevant_read_count") or 0) > 0:
-        return True
-    return False
+        return "relevant_readings" if direction.get("review_status") == "complete" else "partial"
+    if direction or "literature_search" in outputs:
+        return "no_reliable_hit"
+    return "not_run"
 
 
 def _mark_remaining_steps(plan: dict[str, Any], status: str) -> None:
@@ -1409,146 +1459,183 @@ def _mark_remaining_steps(plan: dict[str, Any], status: str) -> None:
             step["status"] = status
 
 
-def _persist_bounded_trace_artifact(
-    connection: Any,
-    context: ToolContext,
-    plan: dict[str, Any],
-) -> None:
-    if not context.artifact_id:
-        return
-    row = connection.execute(
-        "SELECT content_json FROM artifacts WHERE id = ? AND project_id = ?",
-        (context.artifact_id, context.project["id"]),
-    ).fetchone()
-    if row is None:
-        return
-    try:
-        payload = json.loads(str(row["content_json"] or "{}"))
-    except json.JSONDecodeError:
-        payload = {}
-    if not isinstance(payload, dict):
-        payload = {}
-    payload["agent_label"] = BOUNDED_AGENT_LABEL
-    payload["execution_mode"] = str(
-        plan.get("execution_mode") or "bounded_observe_reason_act"
-    )
-    payload["bounded_agent"] = sanitize_agent_payload(_bounded_state(plan))
-    connection.execute(
-        "UPDATE artifacts SET content_json = ?, updated_at = ? WHERE id = ?",
-        (
-            json.dumps(payload, ensure_ascii=False, indent=2),
-            utc_now(),
-            context.artifact_id,
-        ),
-    )
+def _terminal_outcome(connection: Any, run: dict) -> dict[str, Any]:
+    outcome = {"run_id": run["id"], "status": run["status"]}
+    plan = parse_agent_plan(run["plan_json"])
+    _, report = resolve_report(connection, run, plan)
+    if report:
+        outcome["artifact_id"] = report["id"]
+    reason = (plan.get("bounded_agent") or {}).get("stop_reason")
+    if reason:
+        outcome["reason"] = reason
+    return outcome
 
 
 def _stop_bounded_agent(
-    connection: Any,
-    run_dict: dict[str, Any],
-    plan: dict[str, Any],
-    context: ToolContext,
-    state: dict[str, Any],
-    *,
-    reason: str,
+    connection: Any, run_dict: dict, plan: dict, context: ToolContext, state: dict,
+    *, reason: str, execution: Any,
 ) -> dict[str, Any]:
     _mark_remaining_steps(plan, "blocked")
     state["stop_reason"] = reason
-    state["last_observation"] = {
-        "type": "safe_stop",
-        "status": "blocked",
-        "summary": reason,
-    }
-    _persist_bounded_trace_artifact(connection, context, plan)
+    # Keep last_observation intact: a safe stop is not a tool result.
+    summary = f"partial: {reason}"
+    if _evidence_status(context.outputs) == "no_reliable_hit":
+        summary += " (no_reliable_hit)"
+    insert_tool_event(connection, run_dict["session_id"], "bounded_agent.stop", "blocked", summary[:500], utc_now())
     persist_agent_run_progress(
-        connection,
-        str(run_dict["id"]),
-        plan,
-        "partial",
-        outputs=context.outputs,
-        papers=context.papers,
-        artifacts=context.artifacts,
-        warnings=[reason],
-        run_status_summary=f"blocked: {reason}",
+        connection, run_dict["id"], plan, "partial", execution=execution,
+        outputs=context.outputs, papers=context.papers, artifacts=context.artifacts,
+        warnings=[reason], run_status_summary=summary,
     )
-    insert_tool_event(
-        connection,
-        str(run_dict["session_id"]),
-        "bounded_agent.stop",
-        "blocked",
-        reason[:500],
-        utc_now(),
-    )
-    connection.commit()
-    return {"run_id": str(run_dict["id"]), "status": "partial", "reason": reason}
+    return {"run_id": run_dict["id"], "status": "partial", "reason": reason}
 
 
 def _finalize_bounded_agent(
-    connection: Any,
-    run_dict: dict[str, Any],
-    project: dict[str, Any],
-    plan: dict[str, Any],
-    context: ToolContext,
+    connection: Any, run_dict: dict, project: dict, plan: dict, context: ToolContext,
+    *, execution: Any,
 ) -> dict[str, Any]:
-    _mark_remaining_steps(plan, "blocked")
-    if context.artifact_id is None and context.artifacts:
-        context.artifact_id = str(context.artifacts[-1].get("id") or "") or None
-    if context.artifact_id is None:
+    """One terminal transaction for bounded, local and fallback execution."""
+    run_id = run_dict["id"]
+    _guard_agent_write(connection, run_id, execution)
+    if agent_cancellation_requested(connection, run_id):
+        mark_queued_agent_steps_cancelled(plan)
+        persist_agent_run_progress(connection, run_id, plan, "cancelled")
+        return {"run_id": run_id, "status": "cancelled"}
+    draft_id = saved_report_id(plan)
+    draft = report_row(connection, run_dict, draft_id, "report_draft")
+    if not draft or draft_id != context.artifact_id:
         return _stop_bounded_agent(
-            connection,
-            run_dict,
-            plan,
-            context,
-            _bounded_state(plan),
-            reason="no result artifact was produced before the bounded stop",
+            connection, run_dict, plan, context, _bounded_state(plan), execution=execution,
+            reason="missing or unverified save_artifact report draft",
         )
-    _persist_bounded_trace_artifact(connection, context, plan)
-    run_summary = agent_run_summary(
-        plan,
-        context.outputs,
-        len(context.papers),
-        context.artifacts,
+    _mark_remaining_steps(plan, "blocked")
+    summary = agent_run_summary(plan, context.outputs, len(context.papers), context.artifacts)
+    evidence = _evidence_status(context.outputs)
+    incomplete = any(
+        step.get("status") != "done"
+        or (step.get("metrics") or {}).get("tool_result_status") not in (None, "success")
+        for step in plan["steps"]
     )
-    final_status = str(run_summary["status"])
-    if any(
-        isinstance(step, dict) and step.get("status") in {"partial", "blocked", "failed"}
-        for step in plan.get("steps", []) or []
-    ):
+    final_status = str(summary["status"])
+    if incomplete or evidence not in {"reliable", "relevant_readings"}:
         final_status = "partial"
-    if not _has_reliable_agent_evidence(context):
-        final_status = "partial"
-        run_summary["summary"] = "no_reliable_hit: no reliable paper evidence was established."
+    elif final_status == "completed" and plan.get("execution_warnings"):
+        final_status = "completed_with_warnings"
+    summary_text = f"{final_status}: evidence={evidence}; intermediate artifacts={len(context.artifacts)}."
+    plan["report_status"] = "final"
     persist_agent_run_progress(
-        connection,
-        str(run_dict["id"]),
-        plan,
-        final_status,
-        outputs=context.outputs,
-        papers=context.papers,
-        artifacts=context.artifacts,
-        result_artifact_id=context.artifact_id,
-        run_status_summary=str(run_summary["summary"]),
+        connection, run_id, plan, final_status, commit=False,
+        outputs=context.outputs, papers=context.papers, artifacts=context.artifacts,
+        result_artifact_id=draft_id, run_status_summary=summary_text,
     )
+    publish_report(connection, draft, context, final_status)
+    insert_tool_event(
+        connection, run_dict["session_id"],
+        "bounded_agent.complete" if plan["execution_mode"] == "bounded_observe_reason_act" else "agent.execute",
+        "done" if final_status == "completed" else "partial", summary_text, plan["updated_at"],
+    )
+    update_project_stage(connection, project_id=project["id"], stage="workflow-run", updated_at=plan["updated_at"])
+    connection.commit()
+    return {"run_id": run_id, "status": final_status, "artifact_id": draft_id}
+
+
+def _run_tool_step(
+    connection: Any, run_dict: dict, context: ToolContext, registry: Any,
+    execution: Any, decision: AgentActionDecision, observation: dict, started: float, prior_runtime_seconds: float,
+) -> ToolResult:
+    """Both control loops share attempt, checkpoint, observation and commit semantics."""
+    run_id = run_dict["id"]
+    plan = context.plan
+    state = _bounded_state(plan)
+    tool_name = decision.tool
+    step = _step_for_tool(plan, tool_name)
+    if step is None:
+        raise RuntimeError(f"Missing plan step for allowlisted tool {tool_name}")
+    mark_plan_step_by_id(plan, str(step.get("id") or ""), "running")
     insert_tool_event(
         connection,
         str(run_dict["session_id"]),
-        "bounded_agent.complete",
-        "done" if final_status == "completed" else "partial",
-        str(run_summary["summary"]),
+        tool_name,
+        "running",
+        f"Bounded Research Agent selected {tool_name}.",
         utc_now(),
     )
-    update_project_stage(
+    persist_agent_run_progress(
         connection,
-        project_id=str(run_dict["project_id"]),
-        stage="workflow-run",
-        updated_at=utc_now(),
+        run_id,
+        plan,
+        "running", execution=execution,
+        outputs=context.outputs,
+        papers=context.papers,
+        artifacts=context.artifacts,
     )
-    connection.commit()
-    return {
-        "run_id": str(run_dict["id"]),
-        "status": final_status,
-        "artifact_id": context.artifact_id,
-    }
+    _bounded_checkpoint(
+        execution,
+        plan,
+        state,
+        tool_name,
+        min(90, 10 + int(state.get("steps_executed") or 0) * 10),
+    )
+    result = _execute_tool(connection, registry, tool_name, context, run_dict)
+    state["runtime_seconds_used"] = round(prior_runtime_seconds + time.monotonic() - started, 3)
+    state["steps_executed"] = int(state.get("steps_executed") or 0) + 1
+    _apply_tool_result(context, plan, result)
+    result_observation = result.to_observation()
+    state["last_observation"] = result_observation
+    if result.status in {"retryable_error", "fatal_error"}:
+        state["consecutive_failures"] = int(
+            state.get("consecutive_failures") or 0
+        ) + 1
+        state["needs_plan_revision"] = result.status == "retryable_error"
+        state["needs_replan"] = state["needs_plan_revision"]
+    else:
+        state["consecutive_failures"] = 0
+        state["needs_replan"] = False
+        state["needs_plan_revision"] = False
+    _append_agent_trace(
+        state,
+        observation=observation,
+        decision=decision,
+        result=result_observation,
+    )
+    event_status = {
+        "success": "done",
+        "partial": "partial",
+        "blocked": "blocked",
+        "retryable_error": "partial",
+        "fatal_error": "failed",
+    }[str(result.status)]
+    tool_result_event_id = insert_tool_event(
+        connection,
+        str(run_dict["session_id"]),
+        tool_name,
+        event_status,  # type: ignore[arg-type]
+        result.summary[:500],
+        utc_now(),
+    )
+    state["last_tool_result_id"] = tool_result_event_id
+    persist_agent_run_progress(
+        connection,
+        run_id,
+        plan,
+        "running", execution=execution,
+        outputs=context.outputs,
+        papers=context.papers,
+        artifacts=context.artifacts,
+        warnings=(
+            [f"{tool_name}: {result.status}: {result.summary}"]
+            if result.status != "success"
+            else []
+        ),
+    )
+    _bounded_checkpoint(
+        execution,
+        plan,
+        state,
+        tool_name,
+        min(95, 15 + int(state.get("steps_executed") or 0) * 10),
+    )
+    return result
 
 
 def run_bounded_agent_loop(
@@ -1562,6 +1649,8 @@ def run_bounded_agent_loop(
     started = time.monotonic()
     with get_connection() as connection:
         run_dict = fetch_agent_run_dict(connection, run_id)
+        if run_dict["status"] in TERMINAL_AGENT_RUN_STATUSES:
+            return _terminal_outcome(connection, run_dict)
         project = fetch_project_dict(connection, str(run_dict["project_id"]))
         ensure_real_project_for_agent(project)
         plan = parse_agent_plan(str(run_dict["plan_json"]))
@@ -1572,7 +1661,7 @@ def run_bounded_agent_loop(
                 plan,
                 _build_agent_context(connection, run_dict, project, plan),
                 _bounded_state(plan),
-                reason="user confirmation is required before external or tool actions",
+                execution=execution, reason="user confirmation is required before external or tool actions",
             )
         restore_bounded_checkpoint(plan, durable_checkpoint)
         state = _bounded_state(plan)
@@ -1610,12 +1699,24 @@ def run_bounded_agent_loop(
             if elapsed >= budgets.max_runtime_seconds:
                 return _stop_bounded_agent(
                     connection, run_dict, plan, context, state,
-                    reason="max_runtime_seconds budget reached",
+                    execution=execution, reason="max_runtime_seconds budget reached",
+                )
+            last = state.get("last_observation") or {}
+            if last.get("status") == "fatal_error":
+                return _stop_bounded_agent(
+                    connection, run_dict, plan, context, state, execution=execution,
+                    reason=f"fatal tool error in {last.get('tool')}: {last.get('summary')}",
+                )
+            # A crash after the timeline checkpoint must resume at publication,
+            # without spending another action or incorrectly hitting the step cap.
+            if (context.outputs.get("update_timeline") or {}).get("tool_result_status") == "success":
+                return _finalize_bounded_agent(
+                    connection, run_dict, project, plan, context, execution=execution,
                 )
             if int(state.get("steps_executed") or 0) >= budgets.max_steps:
                 return _stop_bounded_agent(
                     connection, run_dict, plan, context, state,
-                    reason="max_steps budget reached",
+                    execution=execution, reason="max_steps budget reached",
                 )
             if (
                 int(state.get("model_calls") or 0) >= budgets.max_model_calls
@@ -1624,29 +1725,29 @@ def run_bounded_agent_loop(
             ):
                 return _stop_bounded_agent(
                     connection, run_dict, plan, context, state,
-                    reason="max_model_calls budget reached",
+                    execution=execution, reason="max_model_calls budget reached",
                 )
             current_cost = float(state.get("estimated_cost_usd") or 0.0)
             if budgets.max_cost_usd is not None and current_cost >= budgets.max_cost_usd:
                 return _stop_bounded_agent(
                     connection, run_dict, plan, context, state,
-                    reason="optional model cost budget reached",
+                    execution=execution, reason="optional model cost budget reached",
                 )
             if int(state.get("consecutive_failures") or 0) >= 3:
                 return _stop_bounded_agent(
                     connection, run_dict, plan, context, state,
-                    reason="consecutive tool failure limit reached",
+                    execution=execution, reason="consecutive tool failure limit reached",
                 )
 
             eligible = _eligible_agent_tools(plan, context, registry)
             if not eligible:
                 if context.artifact_id:
                     return _finalize_bounded_agent(
-                        connection, run_dict, project, plan, context
+                        connection, run_dict, project, plan, context, execution=execution,
                     )
                 return _stop_bounded_agent(
                     connection, run_dict, plan, context, state,
-                    reason=(
+                    execution=execution, reason=(
                         "no_reliable_hit: no eligible evidence-producing tool remains"
                     ),
                 )
@@ -1671,7 +1772,7 @@ def run_bounded_agent_loop(
                     )
                     return _stop_bounded_agent(
                         connection, run_dict, plan, context, state,
-                        reason="max_plan_revisions budget reached",
+                        execution=execution, reason="max_plan_revisions budget reached",
                     )
                 _attempt_plan_revision(
                     connection=connection,
@@ -1693,12 +1794,12 @@ def run_bounded_agent_loop(
                 if not eligible:
                     return _stop_bounded_agent(
                         connection, run_dict, plan, context, state,
-                        reason="no_reliable_hit: plan revision left no eligible tool",
+                        execution=execution, reason="no_reliable_hit: plan revision left no eligible tool",
                     )
                 if int(state.get("model_calls") or 0) >= budgets.max_model_calls:
                     return _stop_bounded_agent(
                         connection, run_dict, plan, context, state,
-                        reason="max_model_calls budget reached after plan revision",
+                        execution=execution, reason="max_model_calls budget reached after plan revision",
                     )
             descriptions = {
                 item["name"]: item["description"]
@@ -1718,6 +1819,7 @@ def run_bounded_agent_loop(
                 )
                 _validate_runtime_decision(decision, set(eligible))
             except Exception as error:
+                state["runtime_seconds_used"] = round(prior_runtime_seconds + time.monotonic() - started, 3)
                 rejection = {
                     "status": "fatal_error",
                     "summary": f"model action rejected: {error}",
@@ -1734,7 +1836,7 @@ def run_bounded_agent_loop(
                     connection,
                     run_id,
                     plan,
-                    "running",
+                    "running", execution=execution,
                     outputs=context.outputs,
                     papers=context.papers,
                     artifacts=context.artifacts,
@@ -1775,7 +1877,7 @@ def run_bounded_agent_loop(
                     )
                     return _stop_bounded_agent(
                         connection, run_dict, plan, context, state,
-                        reason="max_plan_revisions budget reached",
+                        execution=execution, reason="max_plan_revisions budget reached",
                     )
                 _attempt_plan_revision(
                     connection=connection,
@@ -1802,6 +1904,19 @@ def run_bounded_agent_loop(
                     }
                     continue
 
+            # A model response (or revision) can itself exhaust the deadline.
+            elapsed = prior_runtime_seconds + time.monotonic() - started
+            state["runtime_seconds_used"] = round(elapsed, 3)
+            if elapsed >= budgets.max_runtime_seconds:
+                reason = "max_runtime_seconds budget reached after model action"
+                _append_agent_trace(
+                    state, observation=observation, decision=decision,
+                    result={"status": "blocked", "summary": reason},
+                )
+                return _stop_bounded_agent(
+                    connection, run_dict, plan, context, state, execution=execution, reason=reason,
+                )
+
             if decision.action == "fallback":
                 state["fallback_reason"] = (
                     decision.audit.fallback_reason
@@ -1819,7 +1934,7 @@ def run_bounded_agent_loop(
                     connection,
                     run_id,
                     plan,
-                    "running",
+                    "running", execution=execution,
                     outputs=context.outputs,
                     papers=context.papers,
                     artifacts=context.artifacts,
@@ -1830,145 +1945,25 @@ def run_bounded_agent_loop(
                 return {"run_id": run_id, "status": "running", "fallback": True}
 
             if decision.action == "finish":
-                if context.artifact_id is None:
-                    blocked_result = {
-                        "status": "blocked",
-                        "summary": "finish rejected until save_artifact creates a result",
-                    }
-                    state["last_observation"] = blocked_result
-                    _append_agent_trace(
-                        state,
-                        observation=observation,
-                        decision=decision,
-                        result=blocked_result,
+                accepted = context.artifact_id is not None
+                _append_agent_trace(
+                    state, observation=observation, decision=decision,
+                    result={"status": "success" if accepted else "blocked",
+                            "summary": "finish" if accepted else "finish without save_artifact"},
+                )
+                if not accepted:
+                    return _stop_bounded_agent(
+                        connection, run_dict, plan, context, state,
+                        execution=execution, reason="finish rejected: no verified save_artifact draft",
                     )
-                    persist_agent_run_progress(
-                        connection,
-                        run_id,
-                        plan,
-                        "running",
-                        outputs=context.outputs,
-                        papers=context.papers,
-                        artifacts=context.artifacts,
-                        warnings=[blocked_result["summary"]],
-                    )
-                    continue
                 return _finalize_bounded_agent(
-                    connection, run_dict, project, plan, context
+                    connection, run_dict, project, plan, context, execution=execution,
                 )
 
-            tool_name = decision.tool
-            step = _step_for_tool(plan, tool_name)
-            if step is None:
-                raise RuntimeError(f"Missing plan step for allowlisted tool {tool_name}")
-            mark_plan_step_by_id(plan, str(step.get("id") or ""), "running")
-            insert_tool_event(
-                connection,
-                str(run_dict["session_id"]),
-                tool_name,
-                "running",
-                f"Bounded Research Agent selected {tool_name}.",
-                utc_now(),
+            _run_tool_step(
+                connection, run_dict, context, registry, execution, decision,
+                observation, started, prior_runtime_seconds,
             )
-            persist_agent_run_progress(
-                connection,
-                run_id,
-                plan,
-                "running",
-                outputs=context.outputs,
-                papers=context.papers,
-                artifacts=context.artifacts,
-            )
-            _bounded_checkpoint(
-                execution,
-                plan,
-                state,
-                tool_name,
-                min(90, 10 + int(state.get("steps_executed") or 0) * 10),
-            )
-            try:
-                result = qualify_tool_result(registry.run(tool_name, context))
-            except (ValueError, KeyError, PermissionError, HTTPException) as error:
-                result = ToolResult(
-                    tool=tool_name,
-                    status="fatal_error",
-                    summary=str(error) or error.__class__.__name__,
-                    data={"errors": [str(error)]},
-                )
-            except Exception as error:  # A recoverable tool failure is model-visible.
-                result = ToolResult(
-                    tool=tool_name,
-                    status="retryable_error",
-                    summary=str(error) or error.__class__.__name__,
-                    data={"errors": [str(error)]},
-                )
-
-            state["steps_executed"] = int(state.get("steps_executed") or 0) + 1
-            _apply_tool_result(context, plan, result)
-            result_observation = result.to_observation()
-            state["last_observation"] = result_observation
-            if result.status in {"retryable_error", "fatal_error"}:
-                state["consecutive_failures"] = int(
-                    state.get("consecutive_failures") or 0
-                ) + 1
-                state["needs_plan_revision"] = result.status == "retryable_error"
-                state["needs_replan"] = state["needs_plan_revision"]
-            else:
-                state["consecutive_failures"] = 0
-                state["needs_replan"] = False
-                state["needs_plan_revision"] = False
-            _append_agent_trace(
-                state,
-                observation=observation,
-                decision=decision,
-                result=result_observation,
-            )
-            event_status = {
-                "success": "done",
-                "partial": "partial",
-                "blocked": "blocked",
-                "retryable_error": "partial",
-                "fatal_error": "failed",
-            }[str(result.status)]
-            tool_result_event_id = insert_tool_event(
-                connection,
-                str(run_dict["session_id"]),
-                tool_name,
-                event_status,  # type: ignore[arg-type]
-                result.summary[:500],
-                utc_now(),
-            )
-            state["last_tool_result_id"] = tool_result_event_id
-            persist_agent_run_progress(
-                connection,
-                run_id,
-                plan,
-                "running",
-                outputs=context.outputs,
-                papers=context.papers,
-                artifacts=context.artifacts,
-                warnings=(
-                    [f"{tool_name}: {result.status}: {result.summary}"]
-                    if result.status != "success"
-                    else []
-                ),
-            )
-            _bounded_checkpoint(
-                execution,
-                plan,
-                state,
-                tool_name,
-                min(95, 15 + int(state.get("steps_executed") or 0) * 10),
-            )
-            if tool_name == "update_timeline" and result.status == "success":
-                return _finalize_bounded_agent(
-                    connection, run_dict, project, plan, context
-                )
-            if result.status == "fatal_error":
-                return _stop_bounded_agent(
-                    connection, run_dict, plan, context, state,
-                    reason=f"fatal tool error in {tool_name}: {result.summary}",
-                )
 
 
 def run_agent_loop(
@@ -1982,6 +1977,8 @@ def run_agent_loop(
     with get_connection() as connection:
         run_dict = fetch_agent_run_dict(connection, run_id)
         plan = parse_agent_plan(str(run_dict.get("plan_json") or "{}"))
+        if run_dict["status"] in TERMINAL_AGENT_RUN_STATUSES:
+            return _terminal_outcome(connection, run_dict)
         execution_mode = str(plan.get("execution_mode") or "deterministic_tool_graph")
     if execution_mode == "bounded_observe_reason_act":
         outcome = run_bounded_agent_loop(
@@ -1998,11 +1995,12 @@ def run_agent_loop(
                 run_id, execution=execution, registry_factory=registry_factory
             )
         return outcome
-    if registry_factory is None:
+    if registry_factory is None and not durable_checkpoint:
         return run_deterministic_agent_loop(run_id, execution=execution)
     return run_deterministic_agent_loop(
         run_id,
         execution=execution,
+        durable_checkpoint=durable_checkpoint,
         registry_factory=registry_factory,
     )
 
@@ -2012,357 +2010,73 @@ def run_deterministic_agent_loop(
     execution: Any = None,
     *,
     registry_factory: Any = None,
+    durable_checkpoint: dict[str, Any] | None = None,
 ) -> dict:
+    started = time.monotonic()
     with get_connection() as connection:
-        run_dict = fetch_agent_run_dict(connection, run_id)
-        project = fetch_project_dict(
-            connection,
-            run_dict["project_id"],
-        )
+        run = fetch_agent_run_dict(connection, run_id)
+        if run["status"] in TERMINAL_AGENT_RUN_STATUSES:
+            return _terminal_outcome(connection, run)
+        project = fetch_project_dict(connection, run["project_id"])
         ensure_real_project_for_agent(project)
-        plan = parse_agent_plan(run_dict["plan_json"])
-        restored_papers = (
-            [
-                item
-                for item in plan.get("papers", [])
-                if isinstance(item, dict)
-            ]
-            if isinstance(plan.get("papers"), list)
-            else []
-        )
-        restored_outputs = _restored_tool_outputs(plan)
-        restored_artifacts = []
-        for ref in plan.get("artifact_refs", []) or []:
-            if not isinstance(ref, dict) or not ref.get("id"):
-                continue
-            artifact = fetch_artifact_dict(
-                connection,
-                str(ref["id"]),
+        plan = parse_agent_plan(run["plan_json"])
+        restore_bounded_checkpoint(plan, durable_checkpoint)
+        state = _bounded_state(plan)
+        budgets = _agent_budgets(state)
+        prior = float(state.get("runtime_seconds_used") or 0.0)
+        context = _build_agent_context(connection, run, project, plan)
+        registry = (registry_factory or build_agent_tool_registry)(connection)
+        steps = validate_workflow_plan(plan, registered_tools=registry.names())
+        if not plan.get("user_confirmed"):
+            return _stop_bounded_agent(
+                connection, run, plan, context, state, execution=execution, reason="user confirmation required",
             )
-            if artifact is not None:
-                restored_artifacts.append(artifact)
-        context = ToolContext(
-            run_id=run_id,
-            project=project,
-            task=run_dict["task"],
-            plan=plan,
-            papers=restored_papers,
-            artifacts=restored_artifacts,
-            outputs=restored_outputs,
-        )
-        resolved_registry_factory = registry_factory or build_agent_tool_registry
-        registry = resolved_registry_factory(connection)
-        registered_tools = {
-            item["name"]
-            for item in registry.describe()
-            if isinstance(item, dict)
-        }
-        steps = validate_workflow_plan(
-            plan,
-            registered_tools=registered_tools,
-        )
-        executable_steps = [
-            step
-            for step in steps
-            if str(step.get("tool") or "") != "create_plan"
-        ]
-
         for step in steps:
-            if not isinstance(step, dict):
-                continue
-            tool_name = str(step.get("tool", ""))
-            if step.get("status") in {
-                "done",
-                "partial",
-                "blocked",
-                "failed",
-                "cancelled",
-            }:
-                continue
-            if tool_name == "create_plan":
-                step["status"] = "done"
-                persist_agent_run_progress(
-                    connection,
-                    run_id,
-                    plan,
-                    "running",
-                )
-                continue
+            if step["status"] == "running":
+                step["status"] = "queued"
+
+        while True:
             if execution is not None:
                 execution.raise_if_cancelled()
             if agent_cancellation_requested(connection, run_id):
-                cancelled_at = utc_now()
                 mark_queued_agent_steps_cancelled(plan)
-                persist_agent_run_progress(
-                    connection,
-                    run_id,
-                    plan,
-                    "cancelled",
-                    outputs=context.outputs,
-                    papers=context.papers,
-                    artifacts=context.artifacts,
-                    warnings=[
-                        "Bounded Research Agent run cancelled "
-                        "by user request."
-                    ],
-                    run_status_summary=(
-                        "cancelled: stopped before "
-                        "the next tool step."
-                    ),
+                persist_agent_run_progress(connection, run_id, plan, "cancelled")
+                return {"run_id": run_id, "status": "cancelled"}
+            elapsed = prior + time.monotonic() - started
+            state["runtime_seconds_used"] = round(elapsed, 3)
+            if elapsed >= budgets.max_runtime_seconds:
+                return _stop_bounded_agent(
+                    connection, run, plan, context, state, execution=execution, reason="max_runtime_seconds budget reached",
                 )
-                insert_tool_event(
-                    connection,
-                    run_dict["session_id"],
-                    "agent.cancel",
-                    "cancelled",
-                    (
-                        "用户已取消 Bounded Research Agent run，"
-                        "后续 tool step 已停止。"
-                    ),
-                    cancelled_at,
+            last = state.get("last_observation") or {}
+            if last.get("status") == "fatal_error":
+                return _stop_bounded_agent(
+                    connection, run, plan, context, state, execution=execution,
+                    reason=f"fatal tool error in {last.get('tool')}: {last.get('summary')}",
                 )
-                connection.commit()
-                return {
-                    "run_id": run_id,
-                    "status": "cancelled",
-                }
-            if not registry.has(tool_name):
-                fail_agent_run_step(
-                    connection,
-                    run_dict,
-                    run_id,
-                    plan,
-                    step,
-                    tool_name,
-                    (
-                        "Workflow tool is not registered: "
-                        f"{tool_name}"
-                    ),
+            if (context.outputs.get("update_timeline") or {}).get("tool_result_status") == "success":
+                break
+            eligible = _eligible_agent_tools(plan, context, registry)
+            if not eligible:
+                break
+            if state["steps_executed"] >= budgets.max_steps:
+                return _stop_bounded_agent(
+                    connection, run, plan, context, state, execution=execution, reason="max_steps budget reached",
                 )
-                return {
-                    "run_id": run_id,
-                    "status": "failed",
-                }
-
-            mark_plan_step_by_id(
-                plan,
-                str(step["id"]),
-                "running",
+            decision = AgentActionDecision("tool", eligible[0], reasoning_summary="deterministic tool order")
+            result = _run_tool_step(
+                connection, run, context, registry, execution, decision,
+                _agent_observation(state, context), started, prior,
             )
-            insert_tool_event(
-                connection,
-                run_dict["session_id"],
-                tool_name,
-                "running",
-                f"正在执行 {tool_name}。",
-                utc_now(),
-            )
-            persist_agent_run_progress(
-                connection,
-                run_id,
-                plan,
-                "running",
-                outputs=context.outputs,
-                papers=context.papers,
-                artifacts=context.artifacts,
-            )
-            if execution is not None:
-                completed_count = sum(
-                    item.get("status") == "done"
-                    for item in executable_steps
+            if result.status == "retryable_error" and execution is not None:
+                # The committed failed observation survives a durable retry.
+                raise RuntimeError(result.summary)
+            if result.status in {"retryable_error", "fatal_error"}:
+                return _stop_bounded_agent(
+                    connection, run, plan, context, state, execution=execution,
+                    reason=f"{result.tool}: {result.status}: {result.summary}",
                 )
-                execution.checkpoint(
-                    tool_name,
-                    min(
-                        90,
-                        10
-                        + int(
-                            80
-                            * completed_count
-                            / max(1, len(executable_steps))
-                        ),
-                    ),
-                    {
-                        "step_id": str(step.get("id") or ""),
-                        "plan": plan,
-                    },
-                )
-            try:
-                result = registry.run(tool_name, context)
-                context.outputs[result.tool] = result.data
-                step_metrics = (
-                    result.summary_metrics
-                    or infer_tool_summary_metrics(result.data)
-                )
-                context.summary_metrics[result.tool] = step_metrics
-                if result.data.get("papers"):
-                    context.papers = result.data["papers"]
-                    plan["papers"] = context.papers
-                if result.data.get("artifact"):
-                    context.artifacts.append(
-                        result.data["artifact"]
-                    )
-                if result.data.get("artifacts"):
-                    context.artifacts.extend(
-                        result.data["artifacts"]
-                    )
-                if result.data.get("artifact_id"):
-                    context.artifact_id = result.data["artifact_id"]
-                mark_plan_step_by_id(
-                    plan,
-                    str(step["id"]),
-                    "done",
-                    step_metrics,
-                )
-                insert_tool_event(
-                    connection,
-                    run_dict["session_id"],
-                    tool_name,
-                    "done",
-                    result.summary,
-                    utc_now(),
-                )
-                persist_agent_run_progress(
-                    connection,
-                    run_id,
-                    plan,
-                    "running",
-                    outputs=context.outputs,
-                    papers=context.papers,
-                    artifacts=context.artifacts,
-                )
-                if execution is not None:
-                    completed_count = sum(
-                        item.get("status") == "done"
-                        for item in executable_steps
-                    )
-                    execution.checkpoint(
-                        tool_name,
-                        min(
-                            95,
-                            10
-                            + int(
-                                80
-                                * completed_count
-                                / max(
-                                    1,
-                                    len(executable_steps),
-                                )
-                            ),
-                        ),
-                        {
-                            "step_id": str(
-                                step.get("id") or ""
-                            ),
-                            "plan": plan,
-                        },
-                    )
-            except Exception as error:
-                if execution is not None:
-                    mark_plan_step_by_id(
-                        plan,
-                        str(step["id"]),
-                        "queued",
-                    )
-                    persist_agent_run_progress(
-                        connection,
-                        run_id,
-                        plan,
-                        "running",
-                        outputs=context.outputs,
-                        papers=context.papers,
-                        artifacts=context.artifacts,
-                        warnings=[
-                            f"{tool_name} attempt failed "
-                            f"and will be retried: {error}"
-                        ],
-                        run_status_summary=(
-                            f"retrying: {tool_name} failed "
-                            "on this attempt."
-                        ),
-                    )
-                    raise
-                fail_agent_run_step(
-                    connection,
-                    run_dict,
-                    run_id,
-                    plan,
-                    step,
-                    tool_name,
-                    error,
-                )
-                return {
-                    "run_id": run_id,
-                    "status": "failed",
-                }
-
-        if context.artifact_id is None and context.artifacts:
-            context.artifact_id = context.artifacts[-1].get("id")
-        if context.artifact_id is None:
-            persist_agent_run_progress(
-                connection,
-                run_id,
-                plan,
-                "failed",
-                outputs=context.outputs,
-                papers=context.papers,
-                artifacts=context.artifacts,
-                warnings=[
-                    "Bounded Research Agent run completed "
-                    "without a result artifact."
-                ],
-                run_status_summary=(
-                    "failed: completed without a result artifact."
-                ),
-            )
-            return {
-                "run_id": run_id,
-                "status": "failed",
-            }
-
-        completed_at = utc_now()
-        run_summary = agent_run_summary(
-            plan,
-            context.outputs,
-            len(context.papers),
-            context.artifacts,
-        )
-        final_status = str(run_summary["status"])
-        persist_agent_run_progress(
-            connection,
-            run_id,
-            plan,
-            final_status,
-            outputs=context.outputs,
-            papers=context.papers,
-            artifacts=context.artifacts,
-            result_artifact_id=context.artifact_id,
-            run_status_summary=str(run_summary["summary"]),
-        )
-        insert_tool_event(
-            connection,
-            run_dict["session_id"],
-            "agent.execute",
-            (
-                final_status
-                if final_status != "completed_with_warnings"
-                else "partial"
-            ),
-            str(run_summary["summary"]),
-            completed_at,
-        )
-        update_project_stage(
-            connection,
-            project_id=str(run_dict["project_id"]),
-            stage="workflow-run",
-            updated_at=completed_at,
-        )
-        connection.commit()
-        return {
-            "run_id": run_id,
-            "status": final_status,
-            "artifact_id": context.artifact_id,
-        }
+        return _finalize_bounded_agent(connection, run, project, plan, context, execution=execution)
 
 
 def run_agent_job(
@@ -2383,15 +2097,18 @@ def persist_agent_job_failure(
     if job.job_type != "agent_run":
         return
     with get_connection() as connection:
-        run_dict = fetch_agent_run_dict(connection, job.id)
+        run_dict = _active_run_for_callback(connection, job.id)
+        if run_dict is None:
+            return
         plan = parse_agent_plan(run_dict["plan_json"])
         for step in plan.get("steps", []) or []:
             if (
                 isinstance(step, dict)
-                and step.get("status") in {"running", "queued"}
+                and step.get("status") == "running"
             ):
                 step["status"] = "failed"
                 break
+        _mark_remaining_steps(plan, "blocked")
         persist_agent_run_progress(
             connection,
             job.id,
@@ -2405,6 +2122,7 @@ def persist_agent_job_failure(
                 f"failed after {job.attempts}/"
                 f"{job.max_attempts} attempts: {error}"
             ),
+            commit=False,
         )
         insert_tool_event(
             connection,
@@ -2420,7 +2138,9 @@ def persist_agent_job_cancellation(job: DurableJob) -> None:
     if job.job_type != "agent_run":
         return
     with get_connection() as connection:
-        run_dict = fetch_agent_run_dict(connection, job.id)
+        run_dict = _active_run_for_callback(connection, job.id)
+        if run_dict is None:
+            return
         plan = parse_agent_plan(run_dict["plan_json"])
         mark_queued_agent_steps_cancelled(plan)
         persist_agent_run_progress(
@@ -2451,6 +2171,7 @@ def cancel_agent_run(run_id: str) -> AgentRunStatusResponse:
     cancelled_at = utc_now()
     should_cancel_job = False
     with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         run_dict = fetch_agent_run_dict(connection, run_id)
         plan = parse_agent_plan(run_dict["plan_json"])
         status = str(run_dict["status"])
@@ -2472,6 +2193,7 @@ def cancel_agent_run(run_id: str) -> AgentRunStatusResponse:
                 run_status_summary=(
                     "cancelled: stopped before execution."
                 ),
+                commit=False,
             )
         else:
             should_cancel_job = True
@@ -2543,6 +2265,7 @@ def execute_agent_run(
 
     now = utc_now()
     with get_connection() as connection:
+        connection.execute("BEGIN IMMEDIATE")
         run_dict = fetch_agent_run_dict(connection, run_id)
         project = fetch_project_dict(
             connection,
@@ -2583,6 +2306,7 @@ def execute_agent_run(
             run_id,
             plan,
             "running",
+            commit=False,
         )
         enqueue_job(
             job_id=run_id,

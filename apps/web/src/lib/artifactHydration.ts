@@ -1,6 +1,8 @@
 import type {
   ApiAbstractPresentation,
+  ApiAgentPlanResponse,
   ApiAgentPlanStep,
+  ApiAgentRunStatusResponse,
   ApiArtifact,
   ApiArtifactRef,
   ApiArtifactSummary,
@@ -1120,6 +1122,61 @@ function parseArtifactJson(artifact: ApiArtifact): Record<string, unknown> | nul
   }
 }
 
+// Restore an explicitly selected plan, never the newest file or a title match.
+// Only the status endpoint knows which steps actually ran.
+export function restoreAgentPlan(
+  artifact: ApiArtifact,
+  status: ApiAgentRunStatusResponse,
+  project: { id: string; active_session_id?: string | null },
+): ApiAgentPlanResponse | null {
+  const payload = parseArtifactJson(artifact);
+  const plan = payload?.plan;
+  if (!payload || !isRecord(plan) || typeof payload.task !== "string" || !payload.task.trim() ||
+      payload.run_id !== status.run_id || status.project_id !== project.id ||
+      artifact.project_id !== project.id || status.plan_artifact_id !== artifact.id) return null;
+  return {
+    project_id: project.id,
+    session_id: project.active_session_id ?? "",
+    run_id: status.run_id,
+    task: payload.task,
+    provider: asString(plan.provider),
+    agent_label: "Bounded Research Agent",
+    run_kind: "research_workflow",
+    execution_mode: status.execution_mode ?? "deterministic_tool_graph",
+    model_call: status.model_call ?? undefined,
+    rationale: asString(plan.rationale),
+    status: status.status,
+    steps: status.steps,
+    artifact,
+  };
+}
+
+export function bindAgentReport(
+  plan: ApiAgentPlanResponse,
+  response: ApiAgentRunStatusResponse,
+): ApiAgentRunStatusResponse {
+  const artifact = response.artifact;
+  const payload = artifact && parseArtifactJson(artifact);
+  const isFinal = response.report_status === "final" &&
+    ["partial", "completed", "completed_with_warnings"].includes(response.status) &&
+    response.project_id === plan.project_id && response.run_id === plan.run_id &&
+    response.plan_artifact_id === plan.artifact.id &&
+    artifact && artifact.project_id === plan.project_id && artifact.id === response.result_artifact_id &&
+    response.steps.some(step => step.tool === "save_artifact" && step.status === "done" &&
+      step.metrics?.tool_result_status === "success" && step.metrics.artifact_id === artifact.id) &&
+    artifact.id !== plan.artifact.id && !response.artifact_refs.some(ref => ref.id === artifact.id) &&
+    payload?.run_id === plan.run_id && payload.project_id === plan.project_id &&
+    payload.producer === "save_artifact" && payload.result_artifact_id === artifact.id &&
+    payload.artifact_role === "final_report" && payload.status === response.status;
+  if (isFinal) return response;
+  return {
+    ...response,
+    artifact: null,
+    result_artifact_id: null,
+    report_status: response.report_status === "final" ? "unknown" : response.report_status ?? "unknown",
+  };
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -1409,7 +1466,7 @@ export function selectArtifactForView<T extends { title: string }>(items: T[], v
 }
 
 const artifactPatternsByView: Record<ViewId, string[]> = {
-  dashboard: ["agent_run", "agent_plan"],
+  dashboard: [],
   "new-project": [],
   "paper-table": ["paper_table", "literature_search"],
   "direction-review": ["direction_review", "baseline_map"],
@@ -1477,7 +1534,7 @@ export function toPlanStatus(status: ApiAgentPlanStep["status"]): PlanStatus {
   if (status === "running") {
     return "active";
   }
-  if (status === "failed" || status === "cancelled") {
+  if (status === "failed" || status === "cancelled" || status === "blocked" || status === "partial") {
     return "blocked";
   }
   return "queued";

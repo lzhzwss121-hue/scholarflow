@@ -12,14 +12,19 @@ from unittest.mock import patch
 
 from scholarflow_api.api_helpers import insert_artifact_row
 from scholarflow_api.database import get_connection, init_db
-from scholarflow_api.jobs.models import JobCancelled
+from scholarflow_api.jobs.models import JobCancelled, LeaseLost
 from scholarflow_api.jobs.repository import (
     cancel_job,
+    cancellation_requested,
+    complete_job,
     enqueue_job,
+    fail_job,
     get_job,
     lease_next_job,
     mark_job_cancelled,
     recover_orphaned_runs,
+    renew_lease,
+    save_checkpoint,
     worker_health,
 )
 from scholarflow_api.jobs.worker import DurableWorker, JobExecution
@@ -167,6 +172,46 @@ class DurableJobsContractTest(unittest.TestCase):
         self.assertEqual(first.id, recovered.id)
         self.assertEqual(recovered.lease_owner, "worker-recovery")
         self.assertEqual(recovered.attempts, 2)
+
+    def test_expired_worker_cannot_revive_or_finish_before_takeover(self) -> None:
+        claimed_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+        for operation, kwargs in (
+            (renew_lease, {}),
+            (save_checkpoint, {"stage": "stale", "progress": 99}),
+            (complete_job, {"result": {"stale": True}}),
+            (fail_job, {"error": "stale failure"}),
+            (mark_job_cancelled, {}),
+            (cancellation_requested, {}),
+        ):
+            with self.subTest(operation=operation.__name__):
+                job = self.enqueue(operation.__name__)
+                lease = lease_next_job("old-worker", lease_seconds=1, now=claimed_at)
+                self.assertEqual(lease.id, job.id)
+                with self.assertRaises(LeaseLost):
+                    operation(job.id, "old-worker", **kwargs)
+                self.assertEqual(get_job(job.id), lease)
+
+    def test_expired_cancelled_job_runs_only_the_cancellation_callback(self) -> None:
+        for limit in (1, 3):
+            with self.subTest(max_attempts=limit):
+                job = self.enqueue(f"cancel-expired-{limit}", max_attempts=limit)
+                claimed_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+                lease = lease_next_job("old-worker", lease_seconds=30, now=claimed_at)
+                self.assertEqual(lease.id, job.id)
+                cancel_job(job.id)
+                self.assertIsNone(lease_next_job("other-worker", now=claimed_at))
+                self.assertEqual(get_job(job.id).status, "running")
+
+                worker = DurableWorker("other-worker", handler_resolver=self.fail)
+                with patch("scholarflow_api.jobs.worker.persist_terminal_cancellation") as persist:
+                    self.assertTrue(worker.run_once())
+                    cancelled = get_job(job.id)
+                    persist.assert_called_once_with(cancelled)
+                self.assertEqual(cancelled.status, "cancelled")
+                self.assertEqual(cancelled.attempts, 1)
+                self.assertIsNone(cancelled.lease_owner)
+                self.assertIsNone(cancelled.lease_until)
+                self.assertFalse(worker.run_once())
 
     def test_running_job_cancellation_is_honored_at_boundary(self) -> None:
         self.enqueue("cancel")

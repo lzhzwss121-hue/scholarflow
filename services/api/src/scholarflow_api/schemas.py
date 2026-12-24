@@ -1085,7 +1085,14 @@ class AgentPlanResponse(BaseModel):
     artifact: Artifact
 
 
-class AgentExecuteResponse(BaseModel):
+class AgentReportBinding(BaseModel):
+    project_id: str = ""
+    plan_artifact_id: str | None = None
+    result_artifact_id: str | None = None
+    report_status: Literal["final", "draft", "missing", "unknown"] = "unknown"
+
+
+class AgentExecuteResponse(AgentReportBinding):
     run_id: str
     run_kind: Literal["research_workflow"] = "research_workflow"
     agent_label: Literal["Bounded Research Agent"] = "Bounded Research Agent"
@@ -1109,7 +1116,7 @@ class AgentExecuteResponse(BaseModel):
     updated_at: str = ""
 
 
-class AgentRunStatusResponse(BaseModel):
+class AgentRunStatusResponse(AgentReportBinding):
     run_id: str
     run_kind: Literal["research_workflow"] = "research_workflow"
     agent_label: Literal["Bounded Research Agent"] = "Bounded Research Agent"

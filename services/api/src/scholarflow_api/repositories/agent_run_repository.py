@@ -66,7 +66,7 @@ def update_agent_run_progress(
         """
         UPDATE agent_runs
         SET status = ?, plan_json = ?,
-            result_artifact_id = COALESCE(?, result_artifact_id),
+            result_artifact_id = ?,
             updated_at = ?
         WHERE id = ?
         """,

@@ -39,6 +39,7 @@ Local durable services:
 
 Bounded Research Agent:
   支持有预算的 Observe → Reason → Act；local provider 回退确定性工具图，不是无限自治 Agent。
+  仅 report_status=final 表示本次运行已生成正式报告；证据与实验就绪状态须单独核对。
   模型 provider 只从 API 进程环境变量读取；缺少 key 时明确使用 local fallback。`);
 }
 

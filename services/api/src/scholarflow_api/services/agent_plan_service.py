@@ -114,6 +114,9 @@ def create_agent_plan(
             ),
         }
         plan["user_confirmed"] = False
+        plan["run_id"] = run_id
+        plan["project_id"] = payload.project_id
+        plan["report_status"] = "missing"
         plan["queued_at"] = now
         plan["started_at"] = ""
         plan["completed_at"] = None

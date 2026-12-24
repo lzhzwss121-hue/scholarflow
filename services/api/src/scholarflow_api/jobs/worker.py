@@ -101,7 +101,11 @@ class DurableWorker:
             execution.raise_if_cancelled()
             complete_job(job.id, self.worker_id, result or {})
         except JobCancelled:
-            cancelled = mark_job_cancelled(job.id, self.worker_id)
+            try:
+                cancelled = mark_job_cancelled(job.id, self.worker_id)
+            except LeaseLost:
+                # The request is durable; only a live owner may acknowledge it.
+                return True
             persist_terminal_cancellation(cancelled)
         except LeaseLost:
             # A newer worker owns the fencing lease. The stale worker must not

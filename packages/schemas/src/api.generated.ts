@@ -18,6 +18,10 @@ export interface components {
         "confirmed"?: boolean;
       };
     "AgentExecuteResponse": {
+        "project_id"?: string;
+        "plan_artifact_id"?: string | null;
+        "result_artifact_id"?: string | null;
+        "report_status"?: "final" | "draft" | "missing" | "unknown";
         "run_id": string;
         "run_kind"?: "research_workflow";
         "agent_label"?: "Bounded Research Agent";
@@ -74,6 +78,10 @@ export interface components {
         };
       };
     "AgentRunStatusResponse": {
+        "project_id"?: string;
+        "plan_artifact_id"?: string | null;
+        "result_artifact_id"?: string | null;
+        "report_status"?: "final" | "draft" | "missing" | "unknown";
         "run_id": string;
         "run_kind"?: "research_workflow";
         "agent_label"?: "Bounded Research Agent";

@@ -93,11 +93,11 @@ def lease_next_job(
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
     now: datetime | None = None,
 ) -> DurableJob | None:
-    claimed_at = normalized_datetime(now)
-    claimed_at_text = claimed_at.isoformat()
-    lease_until = (claimed_at + timedelta(seconds=lease_seconds)).isoformat()
     with get_connection() as connection:
         connection.execute("BEGIN IMMEDIATE")
+        claimed_at = normalized_datetime(now)
+        claimed_at_text = claimed_at.isoformat()
+        lease_until = (claimed_at + timedelta(seconds=lease_seconds)).isoformat()
         connection.execute(
             """
             UPDATE jobs
@@ -119,19 +119,22 @@ def lease_next_job(
                 completed_at = ?, updated_at = ?, lease_owner = NULL, lease_until = NULL
             WHERE status = 'running'
               AND lease_until IS NOT NULL AND lease_until <= ?
+              AND cancellation_requested = 0
               AND attempts >= max_attempts
             """,
             (claimed_at_text, claimed_at_text, claimed_at_text),
         )
+        # Reclaim an expired, cancelled run for the worker's cancellation
+        # callback only. This closes the domain run even at the retry limit.
         candidate = connection.execute(
             """
             SELECT * FROM jobs
-            WHERE cancellation_requested = 0
-              AND attempts < max_attempts
+            WHERE (attempts < max_attempts OR cancellation_requested = 1)
               AND (
-                    status = 'queued'
+                    (status = 'queued' AND cancellation_requested = 0)
                     OR (
                         status = 'retry_wait'
+                        AND cancellation_requested = 0
                         AND (next_attempt_at IS NULL OR next_attempt_at <= ?)
                     )
                     OR (
@@ -155,7 +158,7 @@ def lease_next_job(
             UPDATE jobs
             SET status = 'running',
                 stage = CASE WHEN stage IN ('queued', 'retry_wait') THEN 'starting' ELSE stage END,
-                attempts = attempts + 1,
+                attempts = attempts + CASE WHEN cancellation_requested = 1 THEN 0 ELSE 1 END,
                 lease_owner = ?,
                 lease_until = ?,
                 heartbeat_at = ?,
@@ -179,6 +182,13 @@ def lease_next_job(
     return DurableJob.from_row(claimed)
 
 
+def _begin_lease_write(connection: Any) -> datetime:
+    # A worker may wait for another writer until after its lease expires.
+    # Sample the clock only once the write lock is ours.
+    connection.execute("BEGIN IMMEDIATE")
+    return datetime.now(timezone.utc)
+
+
 def save_checkpoint(
     job_id: str,
     worker_id: str,
@@ -188,26 +198,29 @@ def save_checkpoint(
     checkpoint: dict[str, Any] | None = None,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
 ) -> DurableJob:
-    now = datetime.now(timezone.utc)
-    now_text = now.isoformat()
-    lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
+    checkpoint_json = json.dumps(checkpoint or {}, ensure_ascii=False, sort_keys=True)
     with get_connection() as connection:
+        now = _begin_lease_write(connection)
+        now_text = now.isoformat()
+        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
         cursor = connection.execute(
             """
             UPDATE jobs
             SET stage = ?, progress = ?, checkpoint_json = ?,
                 heartbeat_at = ?, lease_until = ?, updated_at = ?
             WHERE id = ? AND status = 'running' AND lease_owner = ?
+              AND lease_until > ?
             """,
             (
                 stage,
                 max(0, min(100, int(progress))),
-                json.dumps(checkpoint or {}, ensure_ascii=False, sort_keys=True),
+                checkpoint_json,
                 now_text,
                 lease_until,
                 now_text,
                 job_id,
                 worker_id,
+                now_text,
             ),
         )
         if cursor.rowcount != 1:
@@ -225,17 +238,18 @@ def renew_lease(
     *,
     lease_seconds: int = DEFAULT_LEASE_SECONDS,
 ) -> None:
-    now = datetime.now(timezone.utc)
-    now_text = now.isoformat()
-    lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
     with get_connection() as connection:
+        now = _begin_lease_write(connection)
+        now_text = now.isoformat()
+        lease_until = (now + timedelta(seconds=lease_seconds)).isoformat()
         cursor = connection.execute(
             """
             UPDATE jobs
             SET heartbeat_at = ?, lease_until = ?, updated_at = ?
             WHERE id = ? AND status = 'running' AND lease_owner = ?
+              AND lease_until > ?
             """,
-            (now_text, lease_until, now_text, job_id, worker_id),
+            (now_text, lease_until, now_text, job_id, worker_id, now_text),
         )
         if cursor.rowcount != 1:
             raise LeaseLost(f"Worker {worker_id} no longer owns job {job_id}.")
@@ -253,8 +267,9 @@ def cancellation_requested(job_id: str, worker_id: str | None = None) -> bool:
                 """
                 SELECT cancellation_requested FROM jobs
                 WHERE id = ? AND status = 'running' AND lease_owner = ?
+                  AND lease_until > ?
                 """,
-                (job_id, worker_id),
+                (job_id, worker_id, utc_now()),
             ).fetchone()
             if row is None:
                 raise LeaseLost(f"Worker {worker_id} no longer owns job {job_id}.")
@@ -305,8 +320,9 @@ def complete_job(
     worker_id: str,
     result: dict[str, Any] | None = None,
 ) -> DurableJob:
-    now = utc_now()
+    result_json = json.dumps(result or {}, ensure_ascii=False, sort_keys=True)
     with get_connection() as connection:
+        now = _begin_lease_write(connection).isoformat()
         cursor = connection.execute(
             """
             UPDATE jobs
@@ -314,15 +330,9 @@ def complete_job(
                 result_json = ?, error = '', completed_at = ?, updated_at = ?,
                 heartbeat_at = ?, lease_owner = NULL, lease_until = NULL
             WHERE id = ? AND status = 'running' AND lease_owner = ?
+              AND lease_until > ?
             """,
-            (
-                json.dumps(result or {}, ensure_ascii=False, sort_keys=True),
-                now,
-                now,
-                now,
-                job_id,
-                worker_id,
-            ),
+            (result_json, now, now, now, job_id, worker_id, now),
         )
         if cursor.rowcount != 1:
             raise LeaseLost(f"Worker {worker_id} no longer owns job {job_id}.")
@@ -334,8 +344,8 @@ def complete_job(
 
 
 def mark_job_cancelled(job_id: str, worker_id: str) -> DurableJob:
-    now = utc_now()
     with get_connection() as connection:
+        now = _begin_lease_write(connection).isoformat()
         cursor = connection.execute(
             """
             UPDATE jobs
@@ -343,8 +353,9 @@ def mark_job_cancelled(job_id: str, worker_id: str) -> DurableJob:
                 cancellation_requested = 1, completed_at = ?, updated_at = ?,
                 heartbeat_at = ?, lease_owner = NULL, lease_until = NULL
             WHERE id = ? AND status = 'running' AND lease_owner = ?
+              AND lease_until > ?
             """,
-            (now, now, now, job_id, worker_id),
+            (now, now, now, job_id, worker_id, now),
         )
         if cursor.rowcount != 1:
             raise LeaseLost(f"Worker {worker_id} no longer owns job {job_id}.")
@@ -362,15 +373,16 @@ def fail_job(
     *,
     retry_backoff_seconds: int = DEFAULT_RETRY_BACKOFF_SECONDS,
 ) -> DurableJob:
-    now = datetime.now(timezone.utc)
-    now_text = now.isoformat()
     with get_connection() as connection:
+        now = _begin_lease_write(connection)
+        now_text = now.isoformat()
         row = connection.execute(
             """
             SELECT attempts, max_attempts FROM jobs
             WHERE id = ? AND status = 'running' AND lease_owner = ?
+              AND lease_until > ?
             """,
-            (job_id, worker_id),
+            (job_id, worker_id, now_text),
         ).fetchone()
         if row is None:
             raise LeaseLost(f"Worker {worker_id} no longer owns job {job_id}.")

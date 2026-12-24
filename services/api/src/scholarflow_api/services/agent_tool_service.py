@@ -8,12 +8,9 @@ from scholarflow_api.agent_core import (
     ToolRegistry,
     ToolResult,
     build_mock_papers,
-    render_execution_markdown,
 )
 from scholarflow_api.api_helpers import (
-    artifact_ref,
     build_warning_summary_metrics,
-    completed_plan_snapshot,
     fetch_paper_dict,
     fetch_project_paper_card_dicts,
     fetch_project_paper_dicts,
@@ -23,7 +20,6 @@ from scholarflow_api.api_helpers import (
     insert_artifact_row,
     insert_paper_candidates,
     next_agent_direction_round,
-    output_summary,
 )
 from scholarflow_api.baseline_map import (
     build_baseline_map,
@@ -481,7 +477,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
                 content_json=bundle_json,
                 diff=(
                     "+ Workflow tool research_decision\n"
-                    "+ Generated experiment plan"
+                    f"+ Experiment readiness: {bundle.experiment.status}"
                 ),
                 now=now,
             ),
@@ -490,8 +486,8 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             tool="research_decision",
             status="success",
             summary=(
-                f"{bundle.decision_status}：已生成 {len(bundle.gaps)} 个 "
-                "gap、idea validation 和 experiment plan。"
+                f"决策状态：{bundle.decision_status}；Gap 条目：{len(bundle.gaps)}；"
+                f"实验就绪状态：{bundle.experiment.status}。"
             ),
             summary_metrics={
                 "gap_count": len(bundle.gaps),
@@ -535,47 +531,31 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
         )
 
     def save_artifact_tool(context: ToolContext) -> ToolResult:
-        plan_snapshot = completed_plan_snapshot(context.plan)
-        plan_snapshot.pop("papers", None)
+        # The worker publishes this row only after the terminal snapshot exists.
         artifact = insert_artifact_row(
             connection=connection,
             project_id=context.project["id"],
             title=f"agent_run_{context.run_id}.md",
             kind="markdown",
-            content_markdown=render_execution_markdown(
-                context.task,
-                context.project,
-                plan_snapshot,
-                context.papers,
-                context.outputs,
-                context.artifacts,
-            ),
+            content_markdown="# Agent 报告草稿\n\n尚未完成收尾，不是最终报告。",
             content_json=json.dumps(
                 {
                     "run_id": context.run_id,
-                    "task": context.task,
-                    "plan": plan_snapshot,
-                    "paper_count": len(context.papers),
-                    "tool_outputs": output_summary(context.outputs),
-                    "artifact_refs": [
-                        artifact_ref(item)
-                        for item in context.artifacts
-                    ],
+                    "project_id": context.project["id"],
+                    "artifact_role": "report_draft",
+                    "producer": "save_artifact",
                 },
                 ensure_ascii=False,
                 indent=2,
             ),
-            diff=(
-                "+ Executed registered research tools\n"
-                "+ Saved agent run artifact"
-            ),
+            diff="+ Saved draft; terminal snapshot pending",
             now=utc_now(),
         )
         return ToolResult(
             tool="save_artifact",
             status="success",
             summary=(
-                "已保存 agent run artifact: "
+                "已保存报告草稿："
                 f"{artifact['title']}。"
             ),
             summary_metrics={
@@ -592,10 +572,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
         return ToolResult(
             tool="update_timeline",
             status="success",
-            summary=(
-                "已完成本次 Bounded Research Agent，"
-                "并同步 session timeline。"
-            ),
+            summary="已同步本次运行的工具时间线，最终状态以收尾记录为准。",
             summary_metrics={
                 "artifact_id": context.artifact_id or "",
             },

@@ -258,6 +258,18 @@
 }
 
 .desk-run-id { display: block; margin: 4px 0 0; }
+.agent-outcome {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  padding-block: 6px;
+  border-top: 1px solid var(--sf-border);
+  font-size: 12px;
+  color: var(--sf-ink-muted);
+  overflow-wrap: anywhere;
+}
+.agent-outcome details { flex-basis: 100%; }
+.agent-outcome summary { cursor: pointer; color: var(--sf-action); }
 .agent-task-field textarea {
   min-height: 88px;
   font-weight: 400;

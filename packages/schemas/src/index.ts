@@ -681,7 +681,13 @@ export interface ApiAgentPlanResponse {
     steps: ApiAgentPlanStep[];
     artifact: ApiArtifact;
 }
-export interface ApiAgentExecuteResponse {
+interface ApiAgentReportBinding {
+    project_id?: string;
+    plan_artifact_id?: string | null;
+    result_artifact_id?: string | null;
+    report_status?: "final" | "draft" | "missing" | "unknown";
+}
+export interface ApiAgentExecuteResponse extends ApiAgentReportBinding {
     run_id: string;
     run_kind?: "research_workflow";
     agent_label?: "Bounded Research Agent";
@@ -704,7 +710,7 @@ export interface ApiAgentExecuteResponse {
     last_heartbeat?: string;
     updated_at?: string;
 }
-export interface ApiAgentRunStatusResponse {
+export interface ApiAgentRunStatusResponse extends ApiAgentReportBinding {
     run_id: string;
     run_kind?: "research_workflow";
     agent_label?: "Bounded Research Agent";

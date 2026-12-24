@@ -223,7 +223,6 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     loadProjectResources: (projectId, guard) =>
       loadProjectResources(projectId, guard),
     onArtifact: (artifact) => {
-      setLastSavedArtifact(artifact);
       setProjectArtifacts((items) =>
         upsertArtifactDetail(items, artifact),
       );
@@ -272,7 +271,17 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     return match?.card ?? (!selectedPaper ? latestPaperCard : null);
   }, [directionReview, latestPaperCard, paperCards, selectedPaper]);
 
+  // Dashboard previews must come from the selected run, not the most recent
+  // file, which may be a draft or an intermediate from a different run.
+  const runPreview = agentPlan?.status === "planned" ? agentPlan.artifact : agentRunStatus?.artifact;
   useEffect(() => {
+    if (activeView === "dashboard") {
+      setLastSavedArtifact(runPreview && runPreview.project_id === activeProject?.id ? runPreview : null);
+    }
+  }, [activeView, activeProject?.id, runPreview]);
+
+  useEffect(() => {
+    if (activeView === "dashboard") return;
     const cachedArtifact = selectArtifactForView(projectArtifacts, activeView);
     if (cachedArtifact) {
       setLastSavedArtifact(cachedArtifact);
@@ -448,7 +457,6 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
 
     const apiArtifacts = snapshot.artifacts;
     setProjectArtifacts(apiArtifacts);
-    setLastSavedArtifact(selectArtifactForView(apiArtifacts, activeView));
     setHydrationWarnings([...snapshot.warnings, ...collectArtifactHydrationWarnings(apiArtifacts)]);
     const restored = hydrateWorkflowStateFromArtifacts(apiArtifacts);
     if (Object.keys(restored.literatureCoverage).length) {

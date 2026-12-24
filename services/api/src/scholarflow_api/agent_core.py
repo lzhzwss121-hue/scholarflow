@@ -1336,7 +1336,7 @@ def build_default_plan(task: str, project: dict[str, Any], provider: str) -> Age
             ),
             AgentPlanStep(
                 id="direction_review",
-                title="执行方向级十篇论文精读",
+                title="方向精读与证据整理",
                 detail="围绕研究方向筛选近三年高相关论文，生成 BaselineMap、Deep Paper Card、ResearchSight 和 Direction Memory。",
                 tool="direction_review",
             ),
@@ -1348,7 +1348,7 @@ def build_default_plan(task: str, project: dict[str, Any], provider: str) -> Age
             ),
             AgentPlanStep(
                 id="research_decision",
-                title="生成 Gap / Novelty / Experiment Plan",
+                title="评估 Gap、创新性与实验就绪条件",
                 detail="基于论文表、Paper Card 和 Memory 生成 gap board、idea validation 和一周实验计划。",
                 tool="research_decision",
             ),
@@ -1737,7 +1737,19 @@ def render_execution_markdown(
         f"| {paper.get('title', '')} | {paper.get('year', '')} | {paper.get('type', '')} | {paper.get('priority', '')} | {paper.get('relation', '')} |"
         for paper in papers
     ]
-    step_rows = [f"- [{step['status']}] {step['title']} -> `{step['tool']}`" for step in plan["steps"]]
+    metrics = plan.get("summary_metrics") or {}
+    step_rows = []
+    for step in plan["steps"]:
+        outcome = (step.get("metrics") or {}).get("tool_result_status")
+        if not outcome:
+            outcome = "plan created" if step["tool"] == "create_plan" and step["status"] == "done" else "not run"
+        step_rows.append(f"- [{step['status']}] {step['title']} -> `{step['tool']}` · {outcome}")
+    trace_rows = []
+    for entry in (plan.get("bounded_agent") or {}).get("trace", []):
+        result = entry.get("result") or {}
+        action = entry.get("selected_tool") or entry.get("action") or "unknown"
+        trace_rows.append(f"- {entry.get('index')}. `{action}` · {result.get('status', 'unknown')}: "
+                          f"{result.get('summary', '')}")
     artifact_rows = [
         f"- `{artifact.get('title', '')}` ({artifact.get('kind', '')})"
         for artifact in artifacts
@@ -1746,20 +1758,29 @@ def render_execution_markdown(
     return "\n\n".join(
         [
             "# ScholarFlow Bounded Research Agent",
+            f"Run: {plan.get('run_id', 'unknown')} · Project ID: {project.get('id', 'unknown')}",
+            f"Status: {plan.get('status', 'unknown')}",
+            str(plan.get("run_status_summary", "")),
+            f"Evidence: {metrics.get('evidence_status', 'unknown')} · "
+            f"Experiment readiness: {metrics.get('experiment_status', 'unknown')}",
             "Demo Mode: " + ("yes" if is_demo else "no"),
             f"Project: {project.get('title', '')}",
             f"Task: {task}",
             f"Provider: {plan.get('provider', '')}",
-            "## Executed Plan",
+            "## Plan and tool outcomes",
             "\n".join(step_rows),
             "## Paper Table",
             "| Paper | Year | Type | Priority | Relation |",
             "| --- | --- | --- | --- | --- |",
             "\n".join(paper_rows) if paper_rows else "No papers returned by this run.",
-            "## Generated Artifacts",
+            "## Intermediate artifacts",
             "\n".join(artifact_rows) if artifact_rows else "No intermediate artifacts recorded.",
             "## Output Summary",
             render_output_summary(outputs),
+            "## Execution trace",
+            "\n".join(trace_rows) or "No tool observations recorded.",
+            "## Warnings",
+            "\n".join(f"- {warning}" for warning in plan.get("warnings", [])) or "None.",
         ],
     )
 
@@ -1770,16 +1791,23 @@ def render_output_summary(outputs: dict[str, Any]) -> str:
     lines: list[str] = []
     if "literature_search" in outputs:
         data = outputs["literature_search"]
-        lines.append(f"- Literature Search: {data.get('paper_count', 0)} papers, errors={len(data.get('errors', []))}.")
+        errors = len(data["errors"]) if isinstance(data.get("errors"), list) else "unknown"
+        lines.append(f"- Literature Search: {data.get('paper_count', 'unknown')} papers, errors={errors}.")
     if "direction_review" in outputs:
         data = outputs["direction_review"]
-        lines.append(f"- Direction Review: {data.get('paper_count', 0)} readings, round={data.get('round', 1)}.")
+        lines.append(f"- Direction Review: {data.get('review_status', 'unknown')}, "
+                     f"{data.get('paper_count', 'unknown')} cards, "
+                     f"{data.get('relevant_read_count', 'unknown')} relevant.")
     if "research_memory_query" in outputs:
         data = outputs["research_memory_query"]
-        lines.append(f"- Paper Memory: {data.get('hit_count', 0)} retrieved memories.")
+        lines.append(f"- Paper Memory: {data.get('hit_count', 'unknown')} memories, "
+                     f"{data.get('raw_chunk_count', 'unknown')} source chunks, "
+                     f"answer={data.get('answer_status', 'unknown')}.")
     if "research_decision" in outputs:
         data = outputs["research_decision"]
-        lines.append(f"- Research Decision: {data.get('gap_count', 0)} gaps and experiment plan generated.")
-    if "search_mock_papers" in outputs:
+        lines.append(f"- Research Decision: {data.get('decision_status', 'unknown')}, "
+                     f"gaps={data.get('gap_count', 'unknown')}, "
+                     f"experiment={data.get('experiment_status', 'unknown')}.")
+    if outputs.get("search_mock_papers", {}).get("demo_mode"):
         lines.append("- Demo Mode: mock paper candidates were used.")
     return "\n".join(lines) if lines else "No recognized tool outputs recorded."

@@ -20,6 +20,7 @@ from scholarflow_api.agent_core import (
 from scholarflow_api.api_helpers import insert_artifact_row
 from scholarflow_api.database import get_connection, init_db, utc_now
 from scholarflow_api.jobs.models import DurableJob
+from scholarflow_api.literature import LiteratureSearchResult, PaperCandidate
 from scholarflow_api.schemas import AgentExecuteRequest, AgentPlanRequest, ProjectCreate
 
 
@@ -27,12 +28,15 @@ class ScriptedProvider:
     name = "scripted"
     model = "scripted-bounded-v1"
 
-    def __init__(self, chooser) -> None:
+    def __init__(self, chooser, *, plan_tools: tuple[str, ...] | None = None) -> None:
         self.chooser = chooser
+        self.plan_tools = plan_tools
         self.observations: list[dict] = []
 
     def create_plan(self, task: str, project: dict) -> AgentPlanDraft:
         draft = build_default_plan(task, project, provider="scripted:bounded-v1")
+        if self.plan_tools is not None:
+            draft.steps = [step for step in draft.steps if step.tool in ("create_plan", *self.plan_tools)]
         draft.model_call = self._audit("create_plan")
         return draft
 
@@ -85,6 +89,9 @@ class BoundedAgentContractTest(unittest.TestCase):
             {
                 "SCHOLARFLOW_DB_PATH": str(self.db_path),
                 "SCHOLARFLOW_MODEL_PROVIDER": "local",
+                "SCHOLARFLOW_RAG_EMBEDDING_PROVIDER": "local",
+                "SCHOLARFLOW_ABSTRACT_TRANSLATION": "0",
+                "SCHOLARFLOW_ALLOW_ABSTRACT_TRANSFER": "0",
                 "OPENROUTER_API_KEY": "",
                 "DEEPSEEK_API_KEY": "",
             },
@@ -101,7 +108,10 @@ class BoundedAgentContractTest(unittest.TestCase):
         self.environment.stop()
         self.tmpdir.cleanup()
 
-    def _create_plan(self, provider: ScriptedProvider, *, max_steps: int = 8):
+    def _create_plan(
+        self, provider: ScriptedProvider, *, max_steps: int = 8,
+        task: str = "Find evidence and stop safely when it is insufficient.",
+    ):
         with patch.dict(
             os.environ,
             {
@@ -118,9 +128,347 @@ class BoundedAgentContractTest(unittest.TestCase):
             return create_agent_plan(
                 AgentPlanRequest(
                     project_id=self.project.id,
-                    task="Find evidence and stop safely when it is insufficient.",
+                    task=task,
                 )
             )
+
+    def _run_production(
+        self, *actions: str, papers: int = 0, max_steps: int = 8, focused: bool = False,
+    ):
+        """Exercise actual registry, worker, storage and API; the only external input is search."""
+        from scholarflow_api import main
+        from scholarflow_api.jobs.repository import get_job
+        from scholarflow_api.jobs.worker import DurableWorker
+
+        choices = iter(actions)
+        offered = []
+
+        def choose(_observation, allowed, _budget):
+            offered.append({tool["name"] for tool in allowed})
+            action = next(choices, "finish")
+            if action in {"finish", "fallback"}:
+                return AgentActionDecision(action, reasoning_summary=action)
+            return AgentActionDecision("tool", action, reasoning_summary=f"run {action}")
+
+        provider = ScriptedProvider(choose, plan_tools=actions if focused else None)
+        if focused:
+            self.project = main.create_project(ProjectCreate(title="Reading task", keyword="object hallucination"))
+            plan = self._create_plan(provider, task="object hallucination baseline")
+        elif actions:
+            plan = self._create_plan(provider, max_steps=max_steps)
+        else:
+            plan = main.create_agent_plan(AgentPlanRequest(project_id=self.project.id, task="Test unmatched topics"))
+        candidates = [
+            PaperCandidate(
+                title=f"Object Hallucination in Multimodal Large Language Models {index}",
+                year=utc_now()[:4], authors="Synthetic", type="Method", venue="Test",
+                source="fixture", url="", relation="", priority="High",
+                abstract="Our study evaluates object hallucination of multimodal large language models "
+                         "in complex natural scenes. Baseline: Greedy decoding.",
+            )
+            for index in range(papers)
+        ]
+        response = LiteratureSearchResult(self.project.keyword, [], candidates, [])
+        with (
+            patch("scholarflow_api.services.agent_run_service.get_model_provider", return_value=provider),
+            patch("scholarflow_api.services.agent_tool_service.search_literature", return_value=response) as search,
+            patch("scholarflow_api.direction_review.search_literature", return_value=response),
+        ):
+            start = main.execute_agent_run(plan.run_id, AgentExecuteRequest(confirmed=True))
+            self.assertEqual(start.status, "running")
+            self.assertIsNone(start.artifact)
+            self.assertTrue(DurableWorker("report-worker").run_once())
+            search.assert_called_once()
+        job = get_job(plan.run_id)
+        self.assertEqual(job.status, "completed", job.error)  # worker success does not imply research success
+        api = main.get_agent_run_status(plan.run_id)
+        with get_connection() as db:
+            row = db.execute("SELECT * FROM agent_runs WHERE id=?", (plan.run_id,)).fetchone()
+        stored = json.loads(row["plan_json"])
+        self.assertEqual(job.result["status"], api.status)
+        self.assertEqual(row["status"], api.status)
+        self.assertEqual(row["result_artifact_id"], api.artifact.id if api.artifact else None)
+        self.assertEqual(api.result_artifact_id, row["result_artifact_id"])
+        self.assertEqual(api.project_id, row["project_id"])
+        self.assertEqual(api.plan_artifact_id, row["plan_artifact_id"])
+        self.assertEqual([(s["tool"], s["status"]) for s in stored["steps"]], [(s.tool, s.status) for s in api.steps])
+        self.assertEqual(api.current_tool, "")
+        self.assertTrue(api.completed_at)
+        self.assertEqual(api.run_status_summary, stored["run_status_summary"])
+        self.assertEqual(api.summary_metrics, stored["summary_metrics"])
+        self.assertEqual([step.model_dump() for step in api.workflow_steps], stored["workflow_steps"])
+        self.assertEqual([ref.model_dump() for ref in api.artifact_refs], stored["artifact_refs"])
+        return api, stored, offered
+
+    def _assert_report(self, api, stored):
+        from scholarflow_api import main
+
+        self.assertIsNotNone(api.artifact)
+        saved = main.get_artifact(api.artifact.id)
+        self.assertEqual(saved, api.artifact)
+        report = json.loads(saved.content_json)
+        self.assertEqual(report["plan"], stored)
+        self.assertEqual(report["bounded_agent"]["trace"], stored["bounded_agent"]["trace"])
+        self.assertEqual(report["artifact_role"], "final_report")
+        self.assertEqual(report["producer"], "save_artifact")
+        self.assertEqual(report["project_id"], self.project.id)
+        self.assertEqual(report["run_id"], api.run_id)
+        self.assertEqual(report["status"], api.status)
+        self.assertEqual(api.report_status, "final")
+        self.assertEqual(api.result_artifact_id, saved.id)
+        self.assertEqual(report["result_artifact_id"], saved.id)
+        self.assertEqual(report["tool_outputs"]["save_artifact"]["artifact_id"], saved.id)
+        self.assertNotIn(saved.id, [ref.id for ref in api.artifact_refs])
+        self.assertNotIn(api.plan_artifact_id, [ref.id for ref in api.artifact_refs])
+        for key in ("summary_metrics", "run_status_summary", "workflow_steps", "artifact_refs",
+                    "tool_outputs", "warnings", "completed_at", "paper_count", "report_status"):
+            self.assertEqual(report[key], stored[key], key)
+        self.assertNotIn("search_mock_papers", report["tool_outputs"])
+        self.assertIn(f"Status: {api.status}", saved.content_markdown)
+        self.assertIn(api.run_status_summary, saved.content_markdown)
+        self.assertIn(f"Evidence: {api.summary_metrics['evidence_status']}", saved.content_markdown)
+        self.assertIn(f"Experiment readiness: {api.summary_metrics['experiment_status']}", saved.content_markdown)
+        self.assertNotIn("mock paper candidates were used", saved.content_markdown)
+        for step in api.steps:
+            self.assertIn(f"- [{step.status}] {step.title} -> `{step.tool}`", saved.content_markdown)
+        for event in report["bounded_agent"]["trace"]:
+            action = event.get("selected_tool") or event["action"]
+            self.assertIn(f"- {event['index']}. `{action}` · {event['result']['status']}", saved.content_markdown)
+        return report
+
+    def test_zero_hit_report_matches_run_timeline_and_actual_tool_observations(self) -> None:
+        from scholarflow_api import main
+
+        actions = ("literature_search", "save_artifact", "update_timeline")
+        api, stored, offered = self._run_production(*actions, max_steps=len(actions))
+        self.assertEqual(api.status, "partial")
+        self.assertIn("no_reliable_hit", api.run_status_summary)
+        self.assertEqual(api.summary_metrics["evidence_status"], "no_reliable_hit")
+        self.assertEqual(api.summary_metrics["experiment_status"], "not_run")
+        self.assertEqual({s.step_id: s.status for s in api.workflow_steps}, {"paper-table": "blocked"})
+        self.assertEqual([step.status for step in api.steps], [
+            "done", "blocked", "blocked", "blocked", "blocked", "done", "done",
+        ])
+        executed = [(event.tool, event.status) for event in main.get_project_timeline(self.project.id)
+                    if event.tool in {s.tool for s in api.steps} and event.status not in {"queued", "running"}]
+        self.assertCountEqual(executed, [
+            ("literature_search", "blocked"), ("save_artifact", "done"), ("update_timeline", "done"),
+        ])
+        self.assertEqual([item["selected_tool"] for item in stored["bounded_agent"]["trace"]], list(actions))
+        report = self._assert_report(api, stored)
+        self.assertEqual(len(offered), 3)
+        self.assertNotIn("update_timeline", offered[1])
+        self.assertEqual(offered[2], {"update_timeline"})
+        self.assertEqual(len(api.artifact_refs), 1)
+        self.assertEqual(report["tool_outputs"]["literature_search"]["artifact_id"], api.artifact_refs[0].id)
+        self.assertNotIn("bounded_agent", json.loads(main.get_artifact(api.artifact_refs[0].id).content_json))
+        self.assertIn("no_reliable_hit", api.artifact.content_markdown)
+        self.assertIn("`direction_review` · not run", api.artifact.content_markdown)
+        unexecuted = {"direction_review", "research_memory_query", "research_decision"}
+        self.assertFalse(unexecuted & report["tool_outputs"].keys())
+
+    def _assert_no_report(self, api, stored, expected_titles):
+        from scholarflow_api import main
+
+        self.assertEqual(api.status, "partial")
+        self.assertIsNone(api.artifact, "A search or memory result is never a final Agent report")
+        self.assertIsNone(api.result_artifact_id)
+        self.assertEqual(api.report_status, "missing")
+        self.assertEqual(api.summary_metrics["evidence_status"], "no_reliable_hit")
+        self.assertCountEqual([ref.title for ref in api.artifact_refs], expected_titles)
+        self.assertNotIn("search_mock_papers", stored["tool_outputs"])
+        self.assertNotIn("save_artifact", stored["tool_outputs"])
+        for ref in api.artifact_refs:
+            intermediate = json.loads(main.get_artifact(ref.id).content_json)
+            self.assertNotIn("bounded_agent", intermediate)
+            self.assertNotEqual(intermediate.get("artifact_role"), "final_report")
+        executed = [(event.tool, event.status) for event in main.get_project_timeline(self.project.id)
+                    if event.tool in {s.tool for s in api.steps} and event.status not in {"queued", "running"}]
+        self.assertCountEqual(executed, [(name, "blocked") for name in stored["tool_outputs"]])
+        for step in api.steps:
+            if step.tool in {"save_artifact", "update_timeline"}:
+                self.assertEqual(step.status, "blocked")
+
+    def test_finish_after_search_cannot_promote_empty_paper_table(self) -> None:
+        api, stored, offered = self._run_production("literature_search", "finish")
+        self._assert_no_report(api, stored, [f"agent_literature_search_{api.run_id}.md"])
+        self.assertEqual(len(offered), 2)
+        self.assertNotIn("update_timeline", offered[-1])
+        self.assertEqual(stored["bounded_agent"]["trace"][-1]["action"], "finish")
+        self.assertEqual(stored["bounded_agent"]["trace"][-1]["result"]["status"], "blocked")
+        self.assertEqual(stored["bounded_agent"]["steps_executed"], 1)
+
+    def test_finish_after_memory_cannot_promote_intermediate_answer(self) -> None:
+        api, stored, offered = self._run_production("literature_search", "research_memory_query", "finish")
+        self._assert_no_report(api, stored, [
+            f"agent_literature_search_{api.run_id}.md", f"agent_research_memory_answer_{api.run_id}.md",
+        ])
+        self.assertEqual(len(offered), 3)
+        self.assertNotIn("update_timeline", offered[-1])
+        self.assertEqual(stored["tool_outputs"]["research_memory_query"]["answer_status"], "blocked")
+        self.assertEqual(stored["bounded_agent"]["trace"][-1]["action"], "finish")
+        self.assertEqual(stored["bounded_agent"]["trace"][-1]["result"]["status"], "blocked")
+        self.assertEqual(stored["bounded_agent"]["steps_executed"], 2)
+
+    def test_search_budget_exhaustion_leaves_only_the_unchanged_paper_table(self) -> None:
+        api, stored, offered = self._run_production("literature_search", max_steps=1)
+        self._assert_no_report(api, stored, [f"agent_literature_search_{api.run_id}.md"])
+        self.assertEqual(len(offered), 1)
+        self.assertEqual(stored["bounded_agent"]["stop_reason"], "max_steps budget reached")
+
+    def test_budget_stop_after_save_does_not_publish_a_draft_or_claim_timeline(self) -> None:
+        from scholarflow_api import main
+
+        api, stored, offered = self._run_production("literature_search", "save_artifact", max_steps=2)
+        self.assertEqual((api.status, api.report_status), ("partial", "draft"))
+        self.assertIsNone(api.artifact)
+        self.assertIsNone(api.result_artifact_id)
+        self.assertEqual(len(offered), 2)
+        self.assertEqual(stored["bounded_agent"]["stop_reason"], "max_steps budget reached")
+        self.assertNotIn("update_timeline", stored["tool_outputs"])
+        self.assertEqual({s.tool: s.status for s in api.steps}["update_timeline"], "blocked")
+        draft = main.get_artifact(stored["tool_outputs"]["save_artifact"]["artifact_id"])
+        self.assertNotIn(draft.id, [ref.id for ref in api.artifact_refs])
+        self.assertEqual(json.loads(draft.content_json)["artifact_role"], "report_draft")
+        self.assertNotIn("Status: completed", draft.content_markdown)
+
+    def test_save_then_finish_or_no_remaining_tool_never_invents_timeline(self) -> None:
+        for actions, focused in (
+            (("literature_search", "save_artifact", "finish"), False),
+            (("literature_search", "save_artifact"), True),
+        ):
+            with self.subTest(actions=actions):
+                api, stored, offered = self._run_production(*actions, focused=focused)
+                self.assertEqual(api.status, "partial")
+                self.assertEqual(len(offered), len(actions))
+                report = self._assert_report(api, stored)
+                self.assertNotIn("update_timeline", report["tool_outputs"])
+                expected = [] if focused else ["blocked"]
+                self.assertEqual([step.status for step in api.steps if step.tool == "update_timeline"], expected)
+
+    def test_completed_reading_report_survives_repeated_execute_without_duplication(self) -> None:
+        from scholarflow_api import main
+        from scholarflow_api.jobs.repository import get_job
+
+        api, stored, _ = self._run_production(
+            "literature_search", "direction_review", "save_artifact", "update_timeline",
+            focused=True, papers=10,
+        )
+        self.assertEqual(api.status, "completed")
+        self.assertEqual(api.summary_metrics["evidence_status"], "relevant_readings")
+        self.assertEqual(api.paper_count, 10)
+        self.assertEqual(stored["tool_outputs"]["direction_review"]["relevant_read_count"], 10)
+        self.assertTrue(all(s.status == "done" for s in api.steps))
+        self._assert_report(api, stored)
+        replay = main.execute_agent_run(api.run_id, AgentExecuteRequest(confirmed=True))
+        self.assertEqual(replay.report_status, "final")
+        self.assertEqual(replay.result_artifact_id, api.artifact.id)
+        self.assertEqual(replay.artifact, api.artifact)
+        self.assertEqual(get_job(api.run_id).status, "completed")
+        self.assertEqual(main.get_agent_run_status(api.run_id), api)
+        with get_connection() as db:
+            rows = db.execute("SELECT id FROM artifacts WHERE project_id=? AND title=?",
+                              (self.project.id, api.artifact.title)).fetchall()
+        self.assertEqual([row["id"] for row in rows], [api.artifact.id])
+
+    def test_source_only_memory_answer_is_not_no_reliable_hit(self) -> None:
+        api, stored, _ = self._run_production(
+            "literature_search", "research_memory_query", "save_artifact", "update_timeline",
+            focused=True, papers=5,
+        )
+        memory = stored["tool_outputs"]["research_memory_query"]
+        self.assertEqual(memory["reliability_status"], "reliable")
+        self.assertEqual(memory["memory_hit_count"], 0)
+        self.assertGreater(memory["raw_chunk_count"], 0)
+        self.assertEqual(memory["answer_status"], "complete")
+        self.assertEqual(api.summary_metrics["evidence_status"], "reliable")
+        self.assertNotIn("no_reliable_hit", api.run_status_summary)
+        self.assertEqual(api.status, "completed_with_warnings")
+        self.assertTrue(api.warnings)
+        self._assert_report(api, stored)
+        self.assertIn(
+            f"0 memories, {memory['raw_chunk_count']} source chunks, answer=complete",
+            api.artifact.content_markdown,
+        )
+
+    def _assert_empty_deterministic_graph(self, *actions):
+        api, stored, _ = self._run_production(*actions)
+        self.assertEqual(api.execution_mode, "deterministic_tool_graph")
+        self.assertEqual(api.status, "partial")
+        workflow = {s.step_id: s.status for s in api.workflow_steps}
+        self.assertEqual(workflow["paper-table"], "blocked")
+        self.assertEqual(workflow["direction-review"], "blocked")
+        self.assertEqual(workflow["paper-memory"], "blocked")
+        self.assertEqual(workflow["experiment-planner"], "blocked")
+        metrics = {s.tool: s.metrics for s in api.steps}
+        self.assertEqual(metrics["literature_search"]["tool_result_status"], "blocked")
+        self.assertEqual(metrics["research_memory_query"]["tool_result_status"], "blocked")
+        self.assertEqual(metrics["direction_review"]["tool_result_status"], "blocked")
+        report = self._assert_report(api, stored)
+        self.assertEqual(report["tool_outputs"]["research_decision"]["experiment_status"], "blocked")
+        self.assertEqual(api.summary_metrics["experiment_status"], "blocked")
+        self.assertIn("experiment=blocked", api.artifact.content_markdown)
+        self.assertNotIn("experiment plan generated", api.artifact.content_markdown)
+        self.assertNotIn("已精读十篇", api.artifact.content_markdown)
+        self.assertNotIn("实验方案已生成", api.artifact.content_markdown)
+        self.assertIn("blocked", api.artifact.content_markdown)
+
+    def test_fallback_keeps_observations_without_fabricating_mock_search(self) -> None:
+        self._assert_empty_deterministic_graph("literature_search", "fallback")
+
+    def test_deterministic_execution_is_not_evidence_or_experiment_readiness(self) -> None:
+        self._assert_empty_deterministic_graph()
+
+    def test_unbound_legacy_result_is_unknown_and_not_rewritten_on_read_or_execute(self) -> None:
+        from scholarflow_api import main
+
+        plan = self._create_plan(ScriptedProvider(None))
+        with get_connection() as db:
+            legacy = json.loads(db.execute(
+                "SELECT plan_json FROM agent_runs WHERE id=?", (plan.run_id,),
+            ).fetchone()["plan_json"])
+            for field in ("run_id", "project_id", "report_status", "result_artifact_id"):
+                legacy.pop(field, None)
+            original = insert_artifact_row(
+                connection=db, project_id=self.project.id, title=f"agent_run_{plan.run_id}.md",
+                kind="markdown", content_markdown="# Old result", content_json="{}",
+                diff="Legacy export without provenance", now=utc_now(),
+            )
+            db.execute("UPDATE agent_runs SET status='completed', plan_json=?, result_artifact_id=? WHERE id=?",
+                       (json.dumps(legacy), original["id"], plan.run_id))
+        for response in (
+            main.get_agent_run_status(plan.run_id),
+            main.execute_agent_run(plan.run_id, AgentExecuteRequest(confirmed=True)),
+        ):
+            self.assertEqual(response.report_status, "unknown")
+            self.assertIsNone(response.artifact)
+        with get_connection() as db:
+            saved = db.execute("SELECT * FROM artifacts WHERE id=?", (original["id"],)).fetchone()
+            row = db.execute(
+                "SELECT plan_json, result_artifact_id FROM agent_runs WHERE id=?", (plan.run_id,),
+            ).fetchone()
+        self.assertEqual(dict(saved), original)
+        self.assertEqual(json.loads(row["plan_json"]), legacy)
+        self.assertEqual(row["result_artifact_id"], original["id"])
+
+    def test_status_api_revalidates_export_ownership_before_returning_content(self) -> None:
+        from scholarflow_api import main
+
+        api, stored, _ = self._run_production("literature_search", "save_artifact", "update_timeline")
+        report = self._assert_report(api, stored)
+        for key, foreign in (
+            ("run_id", "other_run"), ("project_id", "other_project"), ("producer", "literature_search"),
+            ("artifact_role", "report_draft"), ("status", "completed"),
+        ):
+            with self.subTest(key=key):
+                tampered = json.dumps({**report, key: foreign})
+                with get_connection() as db:
+                    db.execute("UPDATE artifacts SET content_json=? WHERE id=?", (tampered, api.result_artifact_id))
+                read = main.get_agent_run_status(api.run_id)
+                self.assertEqual(read.report_status, "unknown")
+                self.assertIsNone(read.result_artifact_id)
+                self.assertIsNone(read.artifact)
+                self.assertEqual(main.get_artifact(api.result_artifact_id).content_json, tampered)
 
     def _registry_builder(
         self,
@@ -180,7 +528,10 @@ class BoundedAgentContractTest(unittest.TestCase):
                     title=f"agent_run_{context.run_id}.md",
                     kind="markdown",
                     content_markdown="# Bounded result",
-                    content_json=json.dumps({"run_id": context.run_id}),
+                    content_json=json.dumps({
+                        "run_id": context.run_id, "project_id": context.project["id"],
+                        "artifact_role": "report_draft", "producer": "save_artifact",
+                    }),
                     diff="+ bounded agent contract artifact",
                     now=utc_now(),
                 )

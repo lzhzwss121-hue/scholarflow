@@ -58,7 +58,9 @@ export function AgentRunPanel({
     ? "任务或项目已变更，请重新生成计划。"
     : isRunning
       ? "取消后，当前工具结束时停止。"
-      : canExecute ? "请核对下方计划，确认后开始执行。" : "先生成计划，确认后再执行研究步骤。";
+      : canExecute ? "请核对下方计划，确认后开始执行。"
+      : agentRunStatus ? "本次运行已结束。再次执行请生成新计划。"
+      : "先生成计划，确认后再执行研究步骤。";
 
   return (
     <section className="agent-run-panel" aria-label="research workflow run">
@@ -133,12 +135,14 @@ export function AgentRunPanel({
                 : "执行模式：确定性工具图 fallback。模型不能修改工具、证据等级、拒答、科研状态或 Experiment readiness。"}
             </span>
             <span>
-              {agentPlan.model_call?.external_data_sent
+              {!agentPlan.model_call
+                ? "历史记录缺少模型调用信息，外部传输状态未知。"
+                : agentPlan.model_call.external_data_sent
                 ? `已向 ${agentPlan.model_call.requested_provider || agentPlan.model_call.provider} 发送任务与项目上下文。`
                 : "未向外部模型发送数据。"}
             </span>
           </div>
-          {agentRunStatus ? (
+          {agentRunStatus && visibleRunStatus !== "planned" ? (
             <div className="agent-run-progress" aria-label="agent run progress">
               <strong>{agentRunStatus.run_status_summary || `Bounded Research Agent ${agentRunStatus.status}`}</strong>
               <span aria-live="polite" data-testid="agent-run-current-tool">
@@ -146,6 +150,7 @@ export function AgentRunPanel({
                   ? `Timeline、artifacts 和 workflow steps 正在刷新${agentRunStatus.current_tool ? `；当前工具：${agentRunStatus.current_tool}` : ""}`
                   : `最终状态：${agentRunStatus.status}`}
               </span>
+              <AgentOutcome status={agentRunStatus} />
               <div className="agent-run-time-grid" aria-label="agent run timestamps">
                 <span>排队：{formatArtifactDate(agentRunStatus.queued_at ?? "")}</span>
                 <span>启动：{formatArtifactDate(agentRunStatus.started_at ?? "")}</span>
@@ -169,7 +174,7 @@ export function AgentRunPanel({
                 <StatusIcon status={toPlanStatus(step.status)} />
                 <div>
                   <strong>{step.title}</strong>
-                  <span>{step.tool}{formatAgentStepMetrics(step)}</span>
+                  <span>{step.tool} · {step.status}{formatAgentStepMetrics(step, agentRunStatus)}</span>
                 </div>
               </div>
             ))}
@@ -180,9 +185,42 @@ export function AgentRunPanel({
   );
 }
 
-function formatAgentStepMetrics(step: ApiAgentPlanStep): string {
+function AgentOutcome({ status }: { status: ApiAgentRunStatusResponse }) {
+  const report = status.report_status === "final" && status.artifact
+    ? status.artifact.title
+    : status.report_status === "draft" ? "草稿，尚未定稿"
+    : status.report_status === "missing" ? "未生成"
+    : "未知，无法核对归属";
+  const field = (key: string) => {
+    const value = status.summary_metrics?.[key];
+    if (typeof value !== "string" || !value || value === "unknown") return "未知";
+    return value === "not_run" ? "未执行" : value;
+  };
+  return (
+    <div className="agent-outcome">
+      <span data-testid="agent-evidence">研究证据：{field("evidence_status")}</span>
+      <span data-testid="agent-experiment">实验就绪：{field("experiment_status")}</span>
+      <span data-testid="agent-report">最终报告：{report}</span>
+      {status.artifact_refs?.length ? (
+        <details data-testid="agent-intermediate">
+          <summary>{status.report_status === "unknown" ? "历史文件（归属未核实）" : "中间产物"} · {status.artifact_refs.length}</summary>
+          <ul>
+            {status.artifact_refs.map(ref => <li key={ref.id}>{ref.title}</li>)}
+          </ul>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
+function formatAgentStepMetrics(step: ApiAgentPlanStep, run: ApiAgentRunStatusResponse | null): string {
   const metrics = step.metrics ?? {};
   const fragments: string[] = [];
+  if (typeof metrics.tool_result_status === "string") {
+    fragments.push(`工具：${metrics.tool_result_status}`);
+  } else if (step.tool !== "create_plan" && run && !["planned", "running"].includes(run.status)) {
+    fragments.push(run.report_status === "unknown" ? "工具记录未知" : "未执行");
+  }
   if (typeof metrics.review_status === "string") {
     fragments.push(metrics.review_status);
   }

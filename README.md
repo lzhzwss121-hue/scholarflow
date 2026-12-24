@@ -6,6 +6,8 @@ ScholarFlow 将“输入研究方向”推进为一条可持续的研究流程�
 
 默认入口称为 **Bounded Research Agent**：用户确认后，具备 tool-call 能力的 provider 在预算和 ToolRegistry allowlist 内执行 Observe → Reason → Act；本地 provider 或模型调用失败时回退到固定、可恢复的确定性工具图。它不是无限自治 Agent。证据等级、引用完整性、状态机、拒答和 Experiment readiness 始终由确定性代码决定。
 
+Agent 面板区分中间文件、草稿与最终报告。同一标签页刷新时按项目和运行编号读取状态，不自动重跑。只有 `report_status=final` 才返回正式报告；`draft` 表示尚未发布，`missing` 表示未生成，`unknown` 表示归属或快照无法核实。**有报告不等于研究成功**：例如零命中也可以生成 `partial` 报告，请分别核对证据与实验就绪状态。详见[报告与恢复验收](docs/phase-03-evaluation.md)。
+
 ![ScholarFlow 研究工作台（模拟项目）](docs/assets/scholarflow-workbench.png)
 
 [手机界面预览](docs/assets/scholarflow-mobile.png) · [分阶段修复 Prompt 与回归标准](docs/repair-prompts/README.md)

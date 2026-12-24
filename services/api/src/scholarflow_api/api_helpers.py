@@ -499,66 +499,36 @@ def artifact_ref(artifact: dict) -> dict[str, str]:
     }
 
 
-def summarize_literature_output(data: dict | None) -> dict[str, object]:
-    data = data or {}
-    return {
-        "paper_count": data.get("paper_count", 0),
-        "artifact_id": data.get("artifact_id", ""),
-        "errors_count": len(data.get("errors", [])),
-        "errors": [str(item) for item in data.get("errors", []) or []][:20],
-        "relevance_coverage": data.get("relevance_coverage", {}),
-        "demo_mode": bool(data.get("demo_mode", False)),
+def output_summary(outputs: dict) -> dict[str, dict]:
+    """Lossless for run decisions, without embedding entire papers or artifacts.
+
+    Only observed tools are present. Summarizing a restored record a second
+    time must preserve the same counts, warnings and source references.
+    """
+    fields = {
+        "paper_count", "relevance_coverage", "errors", "warnings", "demo_mode",
+        "round", "round_read_count", "total_read_count", "relevant_read_count",
+        "review_status", "low_relevance_count", "off_topic_count", "recommended_paper_ids",
+        "hit_count", "memory_hit_count", "raw_chunk_count", "total_memories",
+        "answer_status", "reliability_status", "decision_status", "gap_count",
+        "evidence_quality", "experiment_status", "anchor_paper_title", "experiment_claim",
+        "artifact_id", "artifact_ids", "artifact_count", "tool_result_status",
+        "errors_count", "timeline_updated",
     }
-
-
-def summarize_direction_output(data: dict | None) -> dict[str, object]:
-    data = data or {}
-    return {
-        "round": data.get("round", 0),
-        "paper_count": data.get("paper_count", 0),
-        "artifact_id": data.get("artifact_id", ""),
-        "artifact_count": len(data.get("artifacts", [])),
-        "recommended_paper_ids": data.get("recommended_paper_ids", []),
-        "errors_count": len(data.get("errors", [])),
-        "review_status": data.get("review_status", ""),
-        "relevant_read_count": data.get("relevant_read_count", 0),
-        "low_relevance_count": data.get("low_relevance_count", 0),
-        "off_topic_count": data.get("off_topic_count", 0),
-    }
-
-
-def summarize_memory_output(data: dict | None) -> dict[str, object]:
-    data = data or {}
-    return {
-        "hit_count": data.get("hit_count", 0),
-        "total_memories": data.get("total_memories", 0),
-        "artifact_id": data.get("artifact_id", ""),
-        "warnings": data.get("warnings", []),
-        "reliability_status": data.get("reliability_status", ""),
-    }
-
-
-def summarize_decision_output(data: dict | None) -> dict[str, object]:
-    data = data or {}
-    return {
-        "gap_count": data.get("gap_count", 0),
-        "artifact_id": data.get("artifact_id", ""),
-        "experiment_status": data.get("experiment_status", ""),
-        "decision_status": data.get("decision_status", ""),
-        "evidence_quality": data.get("evidence_quality", {}),
-        "anchor_paper_title": data.get("anchor_paper_title", ""),
-        "experiment_claim": data.get("experiment_claim", ""),
-    }
-
-
-def output_summary(outputs: dict) -> dict[str, object]:
-    return {
-        "literature_search": summarize_literature_output(outputs.get("literature_search")),
-        "direction_review": summarize_direction_output(outputs.get("direction_review")),
-        "research_memory_query": summarize_memory_output(outputs.get("research_memory_query")),
-        "research_decision": summarize_decision_output(outputs.get("research_decision")),
-        "search_mock_papers": summarize_literature_output(outputs.get("search_mock_papers")),
-    }
+    summary = {}
+    for tool, data in outputs.items():
+        if not isinstance(data, dict):
+            continue
+        record = {key: value for key, value in data.items() if key in fields}
+        if isinstance(data.get("errors"), list):
+            record["errors_count"] = len(data["errors"])
+        if isinstance(data.get("artifacts"), list):
+            record["artifact_ids"] = [
+                item["id"] for item in data["artifacts"] if isinstance(item, dict) and item.get("id")
+            ]
+            record["artifact_count"] = len(record["artifact_ids"])
+        summary[tool] = record
+    return summary
 
 
 def insert_paper_candidates(connection, project_id: str, papers: list, now: str) -> list[str]:
@@ -685,13 +655,6 @@ def mark_plan_step_by_id(plan: dict, step_id: str, status: str, metrics: dict[st
             if metrics is not None:
                 step["metrics"] = metrics
             return
-
-
-def completed_plan_snapshot(plan: dict) -> dict:
-    snapshot = json.loads(json.dumps(plan, ensure_ascii=False))
-    for step in snapshot["steps"]:
-        step["status"] = "done"
-    return snapshot
 
 
 def infer_tool_summary_metrics(data: dict | None) -> dict[str, object]:

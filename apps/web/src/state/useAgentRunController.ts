@@ -12,7 +12,8 @@ import type {
   ApiProject,
   ApiWorkflowStepState,
 } from "@scholarflow/schemas";
-import { isAbortError } from "../apiClient";
+import { getArtifact, isAbortError } from "../apiClient";
+import { bindAgentReport, restoreAgentPlan } from "../lib/artifactHydration";
 import {
   cancelAgentRun,
   createAgentPlan,
@@ -45,6 +46,25 @@ type AgentRunControllerOptions = {
 const INITIAL_AGENT_TASK =
   "请根据我的研究方向检索相关论文，对比已有方法的局限，提出一个可以验证的研究问题。";
 
+function selectedRun(projectId: string, plan?: ApiAgentPlanResponse) {
+  // Store identifiers only. Never replay a task or trust old browser snapshots.
+  const key = "scholarflow.agentRun:" + projectId;
+  try {
+    if (plan) {
+      window.sessionStorage.setItem(key, JSON.stringify([plan.run_id, plan.artifact.id]));
+      return null;
+    }
+    const ids: unknown = JSON.parse(window.sessionStorage.getItem(key) ?? "null");
+    if (Array.isArray(ids) && ids.length === 2 &&
+        ids.every(id => typeof id === "string" && /^[\w-]+$/.test(id))) {
+      return { runId: String(ids[0]), planId: String(ids[1]) };
+    }
+  } catch {
+    // Browser storage is optional; the current execution still works.
+  }
+  return null;
+}
+
 export function useAgentRunController({
   activeProject,
   activeProjectIdRef,
@@ -66,22 +86,64 @@ export function useAgentRunController({
     useState<ApiAgentRunStatusResponse | null>(null);
   const [agentRunWarnings, setAgentRunWarnings] = useState<string[]>([]);
   const pollingRef = useRef<number | null>(null);
+  const pollRequest = useRef<AbortController | null>(null);
 
   const stopPolling = useCallback(() => {
+    pollRequest.current?.abort();
+    pollRequest.current = null;
     if (pollingRef.current !== null) {
       window.clearInterval(pollingRef.current);
       pollingRef.current = null;
     }
   }, []);
 
+  useEffect(() => {
+    if (!activeProject || isDemoProject(activeProject)) return;
+    const selected = selectedRun(activeProject.id);
+    if (!selected) return;
+    const guard = beginAgentRequest();
+    setAgentBusy(true);
+    void Promise.all([
+      getArtifact(selected.planId, { signal: guard.signal }),
+      getAgentRunStatus(selected.runId, { signal: guard.signal }),
+    ]).then(([artifact, status]) => {
+      if (!guard.isCurrent() || activeProjectIdRef.current !== activeProject.id) return;
+      const plan = restoreAgentPlan(artifact, status, activeProject);
+      if (!plan || status.run_id !== selected.runId || artifact.id !== selected.planId) {
+        setApiMessage("无法核对当前项目与运行计划的归属，已跳过恢复。");
+        setAgentBusy(false);
+        return;
+      }
+      setAgentTask(plan.task);
+      applySnapshot(plan, status);
+      if (status.status === "running") startPolling(plan, false);
+    }).catch(error => {
+      if (guard.isCurrent()) {
+        setAgentBusy(false);
+        setApiMessage(formatApiFailure(error, "无法恢复上次运行，请核对 API。"));
+      }
+    }).finally(guard.finish);
+    // A background resources refresh must not trigger another restore.
+  }, [activeProject?.id]);
+
   useEffect(() => stopPolling, [stopPolling]);
 
   function applySnapshot(
-    projectId: string,
-    status: ApiAgentRunStatusResponse,
+    plan: ApiAgentPlanResponse,
+    raw: ApiAgentRunStatusResponse,
   ) {
-    if (activeProjectIdRef.current !== projectId) {
-      return;
+    if (activeProjectIdRef.current !== plan.project_id) return false;
+    if (raw.run_id !== plan.run_id || (raw.project_id && raw.project_id !== plan.project_id) ||
+        (raw.plan_artifact_id && raw.plan_artifact_id !== plan.artifact.id)) {
+      stopPolling();
+      setAgentBusy(false);
+      setApiMessage("运行状态与当前计划不匹配，已停止刷新。");
+      return false;
+    }
+    const status = bindAgentReport(plan, raw);
+    if (status.status !== "running") {
+      stopPolling();
+      setAgentBusy(false);
     }
     setAgentRunStatus(status);
     setAgentRunWarnings(status.warnings ?? []);
@@ -89,19 +151,13 @@ export function useAgentRunController({
     if (status.artifact) {
       onArtifact(status.artifact);
     }
-    setAgentPlan((current) => {
-      if (!current || current.run_id !== status.run_id) {
-        return current;
-      }
-      return {
-        ...current,
-        agent_label: status.agent_label ?? current.agent_label,
-        execution_mode: status.execution_mode ?? current.execution_mode,
-        model_call: status.model_call ?? current.model_call,
-        status: status.status,
-        steps: status.steps,
-        artifact: status.artifact ?? current.artifact,
-      };
+    setAgentPlan({
+      ...plan,
+      agent_label: status.agent_label ?? plan.agent_label,
+      execution_mode: status.execution_mode ?? plan.execution_mode,
+      model_call: status.model_call ?? plan.model_call,
+      status: status.status,
+      steps: status.steps,
     });
     const statusMessage =
       status.run_status_summary ||
@@ -111,29 +167,26 @@ export function useAgentRunController({
         ? `${statusMessage} 当前工具：${status.current_tool}`
         : statusMessage,
     );
+    return true;
   }
 
-  function startPolling(runId: string, projectId: string) {
+  function startPolling(plan: ApiAgentPlanResponse, immediate = true) {
     stopPolling();
+    const projectId = plan.project_id;
+    const controller = new AbortController();
+    pollRequest.current = controller;
     let inFlight = false;
     const poll = async () => {
-      if (inFlight || activeProjectIdRef.current !== projectId) {
+      if (inFlight || controller.signal.aborted || activeProjectIdRef.current !== projectId) {
         return;
       }
       inFlight = true;
       try {
-        const status = await getAgentRunStatus(runId);
-        if (activeProjectIdRef.current !== projectId) {
-          return;
-        }
-        applySnapshot(projectId, status);
+        const status = await getAgentRunStatus(plan.run_id, { signal: controller.signal });
+        if (controller.signal.aborted || !applySnapshot(plan, status)) return;
         await refreshProjectResources(projectId);
-        if (isTerminalAgentRunStatus(status.status)) {
-          stopPolling();
-          setAgentBusy(false);
-        }
       } catch (error) {
-        if (!isAbortError(error)) {
+        if (!controller.signal.aborted && !isAbortError(error)) {
           setApiMessage(
             formatApiFailure(
               error,
@@ -145,7 +198,7 @@ export function useAgentRunController({
         inFlight = false;
       }
     };
-    void poll();
+    if (immediate) void poll();
     pollingRef.current = window.setInterval(() => {
       void poll();
     }, 1500);
@@ -180,6 +233,7 @@ export function useAgentRunController({
         return;
       }
       setAgentPlan(plan);
+      selectedRun(projectId, plan);
       setAgentRunStatus(null);
       setAgentRunWarnings([]);
       onArtifact(plan.artifact);
@@ -232,35 +286,22 @@ export function useAgentRunController({
       ) {
         return;
       }
-      applySnapshot(agentPlan.project_id, {
-        run_id: result.run_id,
-        agent_label: result.agent_label,
-        execution_mode: result.execution_mode,
-        model_call: result.model_call,
-        status: result.status,
-        steps: result.steps,
-        summary_metrics: result.summary_metrics,
+      const applied = applySnapshot(agentPlan, {
+        ...result,
         warnings: result.warnings ?? [],
         artifact_refs: result.artifact_refs ?? [],
         workflow_steps: result.workflow_steps ?? [],
-        run_status_summary: result.run_status_summary,
         current_tool:
           result.current_tool ??
           result.steps.find((step) => step.status === "running")?.tool ??
           "",
-        paper_count: result.paper_count,
-        artifact: result.artifact,
-        queued_at: result.queued_at,
-        started_at: result.started_at,
-        completed_at: result.completed_at,
-        last_heartbeat: result.last_heartbeat,
         updated_at: result.updated_at ?? new Date().toISOString(),
       });
-      await refreshProjectResources(agentPlan.project_id);
-      if (isTerminalAgentRunStatus(result.status)) {
-        setAgentBusy(false);
+      if (!applied) return;
+      if (result.status === "running") {
+        startPolling(agentPlan);
       } else {
-        startPolling(agentPlan.run_id, agentPlan.project_id);
+        await refreshProjectResources(agentPlan.project_id);
       }
     } catch (error) {
       if (!isAbortError(error) && guard.isCurrent()) {
@@ -278,25 +319,14 @@ export function useAgentRunController({
   }
 
   async function cancelRun() {
-    const runId = agentRunStatus?.run_id ?? agentPlan?.run_id;
-    const projectId = agentPlan?.project_id ?? activeProject?.id;
-    if (!runId || !projectId) {
-      return;
-    }
+    if (!agentPlan) return;
+    const controller = pollRequest.current;
     try {
-      const status = await cancelAgentRun(runId);
-      applySnapshot(projectId, status);
-      setApiMessage(
-        status.run_status_summary ||
-          "已请求取消 Bounded Research Agent。",
-      );
-      await refreshProjectResources(projectId);
-      if (isTerminalAgentRunStatus(status.status)) {
-        stopPolling();
-        setAgentBusy(false);
-      }
+      const status = await cancelAgentRun(agentPlan.run_id);
+      if (controller?.signal.aborted || !applySnapshot(agentPlan, status)) return;
+      await refreshProjectResources(agentPlan.project_id);
     } catch (error) {
-      if (!isAbortError(error)) {
+      if (!controller?.signal.aborted && !isAbortError(error)) {
         setApiMessage(
           formatApiFailure(
             error,
@@ -329,14 +359,4 @@ export function useAgentRunController({
     setAgentTask,
     stopPolling,
   };
-}
-
-function isTerminalAgentRunStatus(status: string): boolean {
-  return [
-    "completed",
-    "completed_with_warnings",
-    "partial",
-    "failed",
-    "cancelled",
-  ].includes(status);
 }
