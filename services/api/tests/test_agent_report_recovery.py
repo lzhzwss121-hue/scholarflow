@@ -133,6 +133,36 @@ class AgentReportRecoveryTest(unittest.TestCase):
                 (row["session_id"], self.before_tools),
             ).fetchone())
 
+    def test_resume_after_model_requested_revision_keeps_the_selected_action(self):
+        def choose(observation, allowed, budgets):
+            if not observation["last_tool_result"].get("tool"):
+                return AgentActionDecision("tool", "literature_search", replan=True)
+            return self.choose(observation, allowed, budgets)
+
+        self.provider.chooser = choose
+        checkpoint = JobExecution.checkpoint
+        with patch.dict(os.environ, {"SCHOLARFLOW_AGENT_MAX_REPLANS": "1"}):
+            for interrupt in (False, True):
+                run_id = self.queue()
+                if interrupt:
+                    def crash(execution, stage, progress, payload):
+                        checkpoint(execution, stage, progress, payload)
+                        if stage == "plan_revision":
+                            raise WorkerCrash()
+
+                    with patch.object(JobExecution, "checkpoint", crash), self.assertRaises(WorkerCrash):
+                        DurableWorker("first").run_once()
+                    self.expire(run_id)
+                self.assertTrue(DurableWorker("resume").run_once())
+                row, plan = self.stored(run_id)
+                state = plan["bounded_agent"]
+                self.assertEqual((state["model_calls"], state["plan_revision_count"],
+                                  state["steps_executed"], self.search.call_count), (3, 1, 3, 1))
+                self.assertTrue(row["result_artifact_id"])
+                self.assertEqual(state["trace"][0]["step_id"],
+                                 next(s["id"] for s in plan["steps"] if s["tool"] == "literature_search"))
+                self.assertNotIn("pending_step_id", state)
+
     def finish(self, run_id):
         self.assertTrue(DurableWorker("next", retry_backoff_seconds=0).run_once())
         job = get_job(run_id)

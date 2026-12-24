@@ -1478,6 +1478,14 @@ def _attempt_plan_revision(
             }
         )
     apply_accepted_plan_revision(plan, stored_revision)
+    if trigger == "model_requested_revision" and preferred_tool in _eligible_agent_tools(plan, context, registry):
+        # The provider already chose and paid for this action. Couple the
+        # remaining authorized step and its scoped arguments to this commit.
+        selected = _step_for_tool(plan, preferred_tool)
+        if selected is not None:
+            state["pending_step_id"] = selected["id"]
+            if context.arguments:
+                selected["arguments"] = dict(context.arguments)
     accepted = stored_revision.validation_result.get("status") == "accepted"
     if not already_recorded:
         history[-1]["applied"] = accepted and (
