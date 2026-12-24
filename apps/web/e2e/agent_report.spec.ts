@@ -127,6 +127,32 @@ test("unbound or contradictory historical artifacts cannot stand in for a final 
   }
 });
 
+test("decision metrics show independent works, conflicts and missing conditions without certifying legacy runs", async ({ page }) => {
+  for (const fields of [
+    { gap_evidence_paper_count: 2, experiment_status: "ready" },
+    { independent_work_count: 1, conflicted_gap_group_count: 1, missing_execution_fields: ["sample_size", "seed"], experiment_status: "partial" },
+  ]) {
+    const summary = { ...metrics, ...fields };
+    const updatedSteps = steps.map(step => step.tool !== "research_decision" ? step : { ...step, metrics: fields });
+    const result = { ...report, summary_metrics: summary, plan: { steps: updatedSteps } };
+    const { panel } = await prepare(page, {
+      ...terminal, steps: updatedSteps, summary_metrics: summary,
+      artifact: { ...artifact, content_json: JSON.stringify(result) },
+    });
+    if (fields.experiment_status === "ready") {
+      await expect(panel.getByTestId("agent-experiment")).toContainText("待核对");
+      await expect(panel).toContainText("独立作品数待核对");
+    } else {
+      await expect(panel).toContainText("独立作品 1");
+      await expect(panel).toContainText("冲突证据 1 组");
+      await expect(panel).toContainText("待补：样本量、随机种子");
+    }
+    await page.unrouteAll();
+    await page.evaluate(() => window.sessionStorage.clear());
+    await page.goto("about:blank");
+  }
+});
+
 test("an older in-flight status cannot overwrite cancellation or restart polling", async ({ page }) => {
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });

@@ -350,7 +350,19 @@ class PhaseThreeDecisionMemoryContractTest(unittest.TestCase):
         )
         paper["code"] = "https://github.com/example/flb"
         bundle = generate_research_decisions(
-            project={"title": "FLB reproduction", "keyword": "object hallucination"},
+            project={
+                "title": "FLB reproduction", "keyword": "object hallucination",
+                "execution_conditions": {
+                    "anchor_paper_id": "paper_flb", "access_type": "code",
+                    "access_status": "verified",
+                    "access_evidence": "local smoke test passed: revision 8f3a2d1",
+                    "model_version": "LLaVA-1.5", "sample_size": "500", "seed": "0",
+                    "run_protocol": "python evaluate.py --config flb.yaml",
+                    "compute": "1x A100 40GB", "resource_budget": "8 GPU-hours",
+                    "success_threshold": "accuracy >= 85%",
+                    "stopping_threshold": "stop after 8 GPU-hours",
+                },
+            },
             papers=[paper],
             paper_cards=[
                 {

@@ -5380,6 +5380,63 @@ td a {
   line-height: 1.6;
 }
 
+.execution-editor {
+  min-width: 0;
+  border-top: 1px solid #e4e9ef;
+  padding-top: 12px;
+  font-size: 13px;
+  color: #526170;
+  overflow-wrap: anywhere;
+}
+
+.execution-editor summary {
+  cursor: pointer;
+  color: #344256;
+  font-weight: 700;
+}
+
+.execution-editor fieldset {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 216px), 1fr));
+  min-width: 0;
+  border: 0;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+}
+
+.execution-editor :is(input, select, label) {
+  min-width: 0;
+}
+
+.execution-editor :is(input, select) {
+  width: 100%;
+  border: 1px solid #d8dee7;
+  border-radius: 7px;
+  padding: 9px;
+  background: #fbfcfd;
+  color: #1d2733;
+  font: inherit;
+  font-weight: 400;
+}
+
+.execution-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.execution-editor [role="alert"] {
+  color: #8a2f20;
+}
+
+.gap-evidence-details,
+.gap-card dd,
+.validation-summary p {
+  overflow-wrap: anywhere;
+}
+
 .validation-summary {
   border: 1px solid #dce3eb;
   border-radius: 8px;

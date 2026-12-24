@@ -10,6 +10,7 @@ from scholarflow_api.abstract_translation import restore_abstract_presentation
 from scholarflow_api.agent_core import ToolContext
 from scholarflow_api.database import get_connection, new_id, row_to_dict
 from scholarflow_api.full_text import normalize_persisted_evidence_qualification
+from scholarflow_api.gap_identity import source_record_key
 from scholarflow_api.rag_index import index_paper_abstract
 from scholarflow_api.schemas import (
     BaselineMap,
@@ -132,13 +133,26 @@ def fetch_project_paper_card_dicts(connection, project_id: str) -> list[dict]:
         (project_id,),
     ).fetchall()
     enriched_rows = [enrich_paper_card_row(dict(row)) for row in rows]
-    return select_best_paper_cards(enriched_rows)
+    selected = select_best_paper_cards(enriched_rows)
+    # Keep one active card for the UI and experiment selector. The gap audit
+    # also needs earlier PDF observations, including versions no longer active.
+    active = {card["paper_id"]: card for card in selected if card.get("paper_id")}
+    for row in enriched_rows:
+        current = active.get(row.get("paper_id"))
+        if current and row is not current and row["evidence_level"] == "full_text":
+            current.setdefault("gap_history", []).append(row)
+    return selected
 
 
 def enrich_paper_card_row(row: dict) -> dict:
     payload = parse_json_object(row.pop("artifact_content_json", "") or "")
     card_payload = payload.get("card") if isinstance(payload.get("card"), dict) else payload
     paper_payload = payload.get("paper") if isinstance(payload.get("paper"), dict) else {}
+    row["gap_source"] = {
+        name: paper_payload.get(name) for name in (
+            "id", "source", "url", "pdf_url", "doi", "arxiv_id", "openalex_id", "paper_version",
+        ) if paper_payload.get(name)
+    }
     row["abstract_presentation"] = restore_abstract_presentation(
         card_payload.get("abstract_presentation"), paper_payload,
         paper_id=row.get("paper_id") or None, stored_abstract=row.get("paper_abstract"),
@@ -237,20 +251,21 @@ def normalize_card_evidence_level(value) -> str:
     return "metadata_only"
 
 
-def fetch_read_paper_titles(connection, project_id: str) -> list[str]:
+def fetch_read_paper_records(connection, project_id: str) -> list[dict]:
     rows = connection.execute(
         """
-        SELECT DISTINCT p.title
+        SELECT DISTINCT p.*
         FROM paper_cards pc
         JOIN papers p ON p.id = pc.paper_id
         JOIN artifacts a ON a.id = pc.artifact_id
         WHERE pc.project_id = ? AND pc.paper_id IS NOT NULL
-          AND a.title LIKE 'direction_round_%_paper_card_%'
+          AND (a.title LIKE 'direction_round_%_paper_card_%'
+               OR a.title LIKE 'agent_direction_round_%_paper_card_%')
         ORDER BY pc.created_at ASC, pc.rowid ASC
         """,
         (project_id,),
     ).fetchall()
-    return [row["title"] for row in rows if row["title"]]
+    return [dict(row) for row in rows]
 
 
 def to_paper_memory_hit(hit) -> PaperMemoryHit:
@@ -512,6 +527,7 @@ def output_summary(outputs: dict) -> dict[str, dict]:
         "hit_count", "memory_hit_count", "raw_chunk_count", "total_memories",
         "answer_status", "reliability_status", "decision_status", "gap_count",
         "evidence_quality", "experiment_status", "anchor_paper_title", "experiment_claim",
+        "independent_work_count", "conflicted_gap_group_count", "missing_execution_fields",
         "artifact_id", "artifact_ids", "artifact_count", "tool_result_status",
         "errors_count", "timeline_updated",
     }
@@ -532,9 +548,20 @@ def output_summary(outputs: dict) -> dict[str, dict]:
 
 
 def insert_paper_candidates(connection, project_id: str, papers: list, now: str) -> list[str]:
+    if papers and not connection.in_transaction:
+        # The version check and subsequent upsert must observe one writer order.
+        connection.execute("BEGIN IMMEDIATE")
     paper_ids: list[str] = []
     for paper in papers:
         paper_id = build_paper_id(project_id, paper.source, paper.title)
+        prior = connection.execute(
+            "SELECT * FROM papers WHERE id = ? AND project_id = ?", (paper_id, project_id),
+        ).fetchone()
+        if prior:
+            # Keep legacy foreign keys stable, including cards and indexed chunks.
+            key = source_record_key(vars(paper))
+            if source_record_key(dict(prior)) != key:
+                paper_id = build_paper_id(project_id, paper.source, paper.title, record_key=key)
         paper_ids.append(paper_id)
         connection.execute(
             """
@@ -606,8 +633,11 @@ def insert_paper_candidates(connection, project_id: str, papers: list, now: str)
     return paper_ids
 
 
-def build_paper_id(project_id: str, source: str, title: str) -> str:
-    digest = hashlib.sha1(f"{project_id}:{source}:{title.lower()}".encode("utf-8")).hexdigest()[:16]
+def build_paper_id(project_id: str, source: str, title: str, *, record_key: str = "") -> str:
+    identity = f"{project_id}:{source}:{title.lower()}"
+    if record_key:
+        identity += f":record:{record_key}"
+    digest = hashlib.sha1(identity.encode("utf-8")).hexdigest()[:16]
     return f"paper_{digest}"
 
 def infer_agent_direction(context: ToolContext) -> str:

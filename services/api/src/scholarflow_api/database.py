@@ -13,7 +13,7 @@ from uuid import uuid4
 
 DEFAULT_DB_PATH = Path(__file__).resolve().parents[2] / ".data" / "scholarflow.sqlite3"
 SQLITE_BUSY_TIMEOUT_MS = 5000
-CURRENT_SCHEMA_VERSION = 6
+CURRENT_SCHEMA_VERSION = 7
 
 
 class DatabaseInitializationError(RuntimeError):
@@ -124,6 +124,7 @@ def apply_schema_migration(connection: sqlite3.Connection, version: int) -> None
         4: "model_provider_audit_contract",
         5: "versioned_agent_plan_revisions",
         6: "model_provider_token_usage",
+        7: "project_execution_conditions",
     }
     connection.execute("PRAGMA foreign_keys = OFF")
     try:
@@ -146,6 +147,8 @@ def apply_schema_migration(connection: sqlite3.Connection, version: int) -> None
             initialize_schema_v5(connection)
         elif version == 6:
             initialize_schema_v6(connection)
+        elif version == 7:
+            initialize_schema_v7(connection)
         else:
             raise DatabaseMigrationError(f"Unknown SQLite schema migration: {version}.")
 
@@ -770,7 +773,25 @@ def initialize_schema_v6(connection: sqlite3.Connection) -> None:
             )
 
 
+def initialize_schema_v7(connection: sqlite3.Connection) -> None:
+    connection.execute("BEGIN IMMEDIATE")
+    connection.execute(
+        """
+        CREATE TABLE IF NOT EXISTS project_execution_conditions (
+            project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+            anchor_paper_id TEXT NOT NULL REFERENCES papers(id) ON DELETE CASCADE,
+            conditions_json TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """
+    )
+
+
 FOREIGN_KEY_CONTRACTS: dict[str, frozenset[tuple[str, str, str, str]]] = {
+    "project_execution_conditions": frozenset({
+        ("project_id", "projects", "id", "CASCADE"),
+        ("anchor_paper_id", "papers", "id", "CASCADE"),
+    }),
     "projects": frozenset(
         {("active_session_id", "sessions", "id", "SET NULL")}
     ),
@@ -845,7 +866,7 @@ FOREIGN_KEY_CONTRACTS: dict[str, frozenset[tuple[str, str, str, str]]] = {
 V1_FOREIGN_KEY_CONTRACTS = {
     table_name: contract
     for table_name, contract in FOREIGN_KEY_CONTRACTS.items()
-    if table_name not in {"jobs", "model_call_audits", "plan_revisions"}
+    if table_name not in {"jobs", "model_call_audits", "plan_revisions", "project_execution_conditions"}
 }
 
 

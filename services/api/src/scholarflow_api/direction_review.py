@@ -13,6 +13,7 @@ from scholarflow_api.full_text import (
     normalize_persisted_evidence_qualification,
     resolve_open_full_texts,
 )
+from scholarflow_api.gap_identity import source_record_key
 from scholarflow_api.literature import (
     PaperCandidate,
     build_query_intent,
@@ -175,7 +176,7 @@ def build_direction_scope(direction: str, round_index: int) -> DirectionScope:
 def retrieve_direction_candidate_pool(
     direction: str,
     round_index: int,
-    previously_read_titles: list[str],
+    previously_read_titles: list[str] | list[dict],
 ) -> tuple[DirectionScope, list[PaperCandidate], list[PaperCandidate], list[str], dict[str, int]]:
     scope = build_direction_scope(direction, round_index)
     candidates: list[PaperCandidate] = []
@@ -200,18 +201,19 @@ def retrieve_direction_candidates(direction: str, round_index: int, previously_r
 def select_top_direction_papers(
     candidates: list[PaperCandidate],
     direction: str,
-    previously_read_titles: list[str],
+    previously_read_titles: list[str] | list[dict],
     limit: int,
 ) -> list[PaperCandidate]:
     current_year = datetime.now(timezone.utc).year
     min_year = current_year - 2
-    previous_keys = {normalize_title_key(title) for title in previously_read_titles}
+    previous_keys = {normalize_title_key(t) for t in previously_read_titles if isinstance(t, str)}
+    previous_records = {source_record_key(p) for p in previously_read_titles if isinstance(p, dict)}
     deduped: dict[str, PaperCandidate] = {}
     direction_intent = build_query_intent(direction)
 
     for candidate in candidates:
-        key = normalize_title_key(candidate.title)
-        if not key or key in previous_keys:
+        key = source_record_key(vars(candidate))
+        if not candidate.title.strip() or key in previous_records or normalize_title_key(candidate.title) in previous_keys:
             continue
         # Candidates are retrieved through several expanded subqueries. Re-score
         # every one against the user's original direction before it can enter the
@@ -777,8 +779,8 @@ def summarize_direction_candidate_pool(candidates: list[PaperCandidate], directi
     intent = build_query_intent(direction)
     deduped: dict[str, PaperCandidate] = {}
     for candidate in candidates:
-        key = normalize_title_key(candidate.title)
-        if key and key not in deduped:
+        key = source_record_key(vars(candidate))
+        if candidate.title.strip() and key not in deduped:
             deduped[key] = candidate
     counts = {"strong": 0, "medium": 0, "weak": 0, "off_topic": 0}
     for candidate in deduped.values():

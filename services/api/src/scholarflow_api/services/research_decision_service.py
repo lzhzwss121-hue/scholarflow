@@ -4,6 +4,7 @@ import json
 
 from scholarflow_api.api_helpers import (
     ensure_active_session,
+    fetch_paper_dict,
     fetch_project_dict,
     fetch_project_paper_card_dicts,
     fetch_project_paper_dicts,
@@ -24,10 +25,15 @@ from scholarflow_api.research_memory import (
     query_research_memory,
     render_research_memory_answer_markdown,
 )
-from scholarflow_api.repositories.research_decision_repository import update_project_stage
+from scholarflow_api.repositories.research_decision_repository import (
+    load_execution_conditions,
+    replace_execution_conditions,
+    update_project_stage,
+)
 from scholarflow_api.repositories.tool_event_repository import insert_tool_event
 from scholarflow_api.schemas import (
     Artifact,
+    ExecutionConditions,
     ResearchDecisionRequest,
     ResearchDecisionResponse,
     ResearchMemoryQueryRequest,
@@ -35,18 +41,45 @@ from scholarflow_api.schemas import (
 )
 from scholarflow_api.services.workflow_response import (
     experiment_step_status,
+    gap_evidence_summary,
+    missing_execution_fields,
     workflow_step_state,
 )
+
+
+def get_project_execution_conditions(project_id: str) -> ExecutionConditions:
+    with get_connection() as connection:
+        fetch_project_dict(connection, project_id)
+        return load_execution_conditions(connection, project_id)
 
 
 def create_project_research_decisions(project_id: str, payload: ResearchDecisionRequest) -> ResearchDecisionResponse:
     now = utc_now()
     with get_connection() as connection:
         project = fetch_project_dict(connection, project_id)
+        if payload.execution_conditions is not None:
+            record = payload.execution_conditions
+            if record.anchor_paper_id:
+                fetch_paper_dict(connection, project_id, record.anchor_paper_id)
+            replace_execution_conditions(connection, project_id, record, now)
+        project["execution_conditions"] = load_execution_conditions(
+            connection, project_id,
+        ).model_dump(exclude_defaults=True)
         session_id = ensure_active_session(connection, project, now)
         papers = fetch_project_paper_dicts(connection, project_id)
         paper_cards = fetch_project_paper_card_dicts(connection, project_id)
         bundle = generate_research_decisions(project, papers, paper_cards, payload.goal)
+        gap_summary = gap_evidence_summary(bundle.evidence_quality)
+        missing = missing_execution_fields(bundle.experiment.execution_details)
+        experiment_summary = (
+            "缺少满足目标硬约束的全文实验锚点。"
+            if bundle.experiment.status == "blocked"
+            else "科研锚点完整，执行条件仍需补齐。"
+            if bundle.experiment.status == "partial"
+            else f"实验锚点：{bundle.experiment.anchor_paper_title}。项目已记录执行条件。"
+        )
+        if missing:
+            experiment_summary += "缺项：" + "、".join(missing)
         bundle_json = render_decision_json(bundle)
         artifacts = [
             insert_artifact_row(
@@ -85,7 +118,7 @@ def create_project_research_decisions(project_id: str, payload: ResearchDecision
             session_id,
             "gap.generate",
             "done",
-            f"已生成 {len(bundle.gaps)} 个 gap；decision_status={bundle.decision_status}。",
+            f"已生成 {len(bundle.gaps)} 个候选 gap；{gap_summary}决策状态：{bundle.decision_status}。",
             now,
         )
         insert_tool_event(
@@ -101,13 +134,7 @@ def create_project_research_decisions(project_id: str, payload: ResearchDecision
             session_id,
             "experiment.plan",
             "done" if bundle.experiment.status == "ready" else bundle.experiment.status,
-            (
-                "已生成包含目标对齐、baseline、dataset、metric、ablation 与资源就绪检查的实验计划。"
-                if bundle.experiment.status == "ready"
-                else "实验计划为 partial：科研锚点存在，但执行条件尚未全部确认。"
-                if bundle.experiment.status == "partial"
-                else "实验计划被阻塞：缺少满足目标约束的全文级可复现 anchor。"
-            ),
+            experiment_summary,
             now,
         )
         update_project_stage(connection, project_id, "experiment-planning", now)
@@ -128,7 +155,7 @@ def create_project_research_decisions(project_id: str, payload: ResearchDecision
                 label="Gap Board",
                 summary=(
                     f"{bundle.decision_status}：生成 {len(bundle.gaps)} 个 gap；"
-                    f"gap evidence={bundle.evidence_quality.get('gap_evidence_paper_count', 0)}。"
+                    f"{gap_summary}"
                 ),
                 warnings=bundle.warnings or bundle.validation.key_risks,
                 updated_at=now,
@@ -138,13 +165,7 @@ def create_project_research_decisions(project_id: str, payload: ResearchDecision
                 step_id="experiment-planner",
                 status=experiment_step_status(bundle.experiment.status),
                 label="Experiment Plan",
-                summary=(
-                    "缺少可复现实验 anchor。"
-                    if bundle.experiment.status == "blocked"
-                    else "科研锚点完整，但执行条件仍需补齐。"
-                    if bundle.experiment.status == "partial"
-                    else f"实验 anchor：{bundle.experiment.anchor_paper_title or 'N/A'}。"
-                ),
+                summary=experiment_summary,
                 warnings=bundle.experiment.unblock_suggestions,
                 updated_at=now,
                 artifacts=artifacts[2:],

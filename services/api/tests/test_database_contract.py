@@ -572,7 +572,8 @@ class DatabaseContractTest(unittest.TestCase):
                 (3, "evidence_hybrid_rag_fts5"),
                 (4, "model_provider_audit_contract"),
                 (5, "versioned_agent_plan_revisions"),
-                (CURRENT_SCHEMA_VERSION, "model_provider_token_usage"),
+                (6, "model_provider_token_usage"),
+                (CURRENT_SCHEMA_VERSION, "project_execution_conditions"),
             ],
         )
         self.assertEqual(user_version, CURRENT_SCHEMA_VERSION)
@@ -607,6 +608,7 @@ class DatabaseContractTest(unittest.TestCase):
                 (4, "model_provider_audit_contract"),
                 (5, "versioned_agent_plan_revisions"),
                 (6, "model_provider_token_usage"),
+                (7, "project_execution_conditions"),
             ],
         )
 

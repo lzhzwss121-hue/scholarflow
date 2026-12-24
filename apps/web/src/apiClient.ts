@@ -11,6 +11,7 @@ import type {
   ApiDirectionReviewRequest,
   ApiDirectionReviewResponse,
   ApiDirectionReviewRunStatusResponse,
+  ApiExecutionConditions,
   ApiHealth,
   ApiLiteratureSearchRequest,
   ApiLiteratureSearchResponse,
@@ -326,6 +327,10 @@ export function getLatestDirectionReviewRun(projectId: string, options?: Request
     `/projects/${projectId}/direction-review-runs/latest`,
     options,
   );
+}
+
+export function getExecutionConditions(projectId: string, options?: RequestInit) {
+  return request<ApiExecutionConditions>(`/projects/${projectId}/execution-conditions`, options);
 }
 
 export function createResearchDecisions(projectId: string, payload: ApiResearchDecisionRequest = {}, options?: RequestInit) {

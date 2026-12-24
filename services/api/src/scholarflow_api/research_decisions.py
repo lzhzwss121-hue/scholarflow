@@ -5,8 +5,19 @@ import re
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from scholarflow_api.experiment_conditions import (
+    execution_details,
+    paper_sections,
+    paper_setting,
+    project_compute,
+    summarize_checks,
+)
 from scholarflow_api.full_text import normalize_persisted_evidence_qualification
-from scholarflow_api.paper_card import build_evidence_segments, extract_own_limitation_signal, is_prior_work_sentence
+from scholarflow_api.gap_identity import GapWork, paper_version, resolve_gap_works
+from scholarflow_api.paper_card import (
+    BASELINE_ALIASES, DATASET_ALIASES, METRIC_ALIASES,
+    build_evidence_segments, extract_own_limitation_signal, is_prior_work_sentence,
+)
 from scholarflow_api.text_utils import extract_terms, score_term_overlap
 
 
@@ -198,8 +209,11 @@ GAP_FAILURE_CANONICAL_MARKERS = {
 }
 
 GAP_CONFLICT_PATTERNS = (
-    r"\bnot limited to\b",
-    r"\bdoes not (?:fail|degrade|suffer)\b",
+    r"\b(?:not|no longer|never) (?:strictly )?(?:limited|restricted|confined) (?:to|by)\b",
+    r"\b(?:do|does|did) (?:not|no longer) (?:fail|degrade|suffer)\b",
+    r"\b(?:resolved|eliminated|fixed) (?:this |the )?(?:issue|limitation|failure)\b",
+    r"\b(?:can now (?:handle|support)|now (?:handles?|supports?|includes?|covers?))\b",
+    r"(?:不再|并不|并非|不)(?:受限于|限于|仅限于|局限于)|未出现(?:下降|退化|限制)",
     r"\bremains? robust\b",
     r"\bunaffected by\b",
     r"\bno (?:performance )?(?:drop|degradation|limitation)\b",
@@ -238,6 +252,9 @@ class GapDecision:
     gap_signature: dict[str, str] = field(default_factory=dict)
     consistency_score: float = 0.0
     conflict_detected: bool = False
+    independent_work_count: int = 0
+    work_ids: list[str] = field(default_factory=list)
+    identity_warnings: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -273,6 +290,7 @@ class ExperimentPlan:
     unblock_suggestions: list[str] = field(default_factory=list)
     goal_alignment: dict[str, Any] = field(default_factory=dict)
     readiness_checks: dict[str, str] = field(default_factory=dict)
+    execution_details: dict[str, dict[str, str]] = field(default_factory=dict)
     assumptions: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -330,41 +348,34 @@ def generate_research_decisions(
 ) -> ResearchDecisionBundle:
     evidence_papers = filter_evidence_papers(papers)
     gap_evidence_papers = filter_gap_evidence_papers(evidence_papers, paper_cards)
-    evidence_quality = build_evidence_quality(papers, evidence_papers, gap_evidence_papers, paper_cards)
+    identities = resolve_decision_works(papers, paper_cards)
+    grounded_evidence = collect_grounded_gap_evidence(gap_evidence_papers, paper_cards, identities)
+    evidence_quality = build_evidence_quality(
+        papers, evidence_papers, gap_evidence_papers, paper_cards,
+        identities=identities, grounded_evidence=grounded_evidence,
+    )
     decision_status = evidence_quality["decision_status"]
     focus = infer_focus(project, gap_evidence_papers or evidence_papers, paper_cards, goal)
     decision_intent = parse_decision_intent(goal, focus)
     top_papers = (
-        ", ".join(paper.get("title", "") for paper in gap_evidence_papers[:3] if paper.get("title"))
+        ", ".join(unique_preserve_order([paper["title"] for paper in gap_evidence_papers if paper.get("title")])[:3])
         or "当前没有 strong/medium 相关论文可作为 gap evidence（且非 survey-only）"
     )
-    anchor = select_experiment_anchor(gap_evidence_papers, paper_cards, decision_intent)
+    anchor = select_experiment_anchor(gap_evidence_papers, paper_cards, decision_intent, project.get("execution_conditions"))
     unblock_suggestions = (
         build_unblock_suggestions(gap_evidence_papers, paper_cards, decision_intent) if anchor is None else []
     )
-    grounded_evidence = collect_grounded_gap_evidence(gap_evidence_papers, paper_cards)
     evidence_groups = group_grounded_gap_evidence(grounded_evidence)
     corroborated_groups = [
         group for group in evidence_groups
         if is_corroborated_gap_group(group)
     ]
-    evidence_quality["grounded_gap_evidence_count"] = len(grounded_evidence)
-    evidence_quality["specific_gap_evidence_count"] = sum(
-        1 for item in grounded_evidence
-        if gap_signature_is_specific(normalized_gap_signature(item))
-    )
     evidence_quality["corroborated_gap_group_count"] = len(corroborated_groups)
     evidence_quality["conflicted_gap_group_count"] = sum(
         1 for group in evidence_groups
         if any(gap_evidence_has_conflict(item) for item in group)
     )
-    if decision_status == "complete" and not grounded_evidence:
-        decision_status = "partial"
-        evidence_quality["decision_status"] = decision_status
-    if decision_status == "complete" and len(grounded_evidence) < 2:
-        decision_status = "partial"
-        evidence_quality["decision_status"] = decision_status
-    if decision_status == "complete" and not corroborated_groups:
+    if decision_status == "complete" and (not corroborated_groups or evidence_quality["conflicted_gap_group_count"]):
         decision_status = "partial"
         evidence_quality["decision_status"] = decision_status
     warnings = build_evidence_quality_warnings(evidence_quality)
@@ -379,10 +390,12 @@ def generate_research_decisions(
         focus,
         decision_status,
         warnings,
-        corroborated_groups[0] if corroborated_groups else [],
+        list(independent_gap_evidence(corroborated_groups[0]).values()) if corroborated_groups else [],
     )
 
-    experiment = build_experiment_plan_from_anchor(anchor, focus, unblock_suggestions, decision_intent)
+    experiment = build_experiment_plan_from_anchor(
+        anchor, focus, unblock_suggestions, decision_intent, project.get("execution_conditions"),
+    )
 
     if experiment.status in {"blocked", "partial"} and decision_status == "complete":
         decision_status = "partial"
@@ -447,46 +460,19 @@ def build_gap_decisions(
 
     groups = evidence_groups or group_grounded_gap_evidence(grounded_evidence)
     decisions: list[GapDecision] = []
-    if decision_status != "complete":
-        decisions.append(
-            GapDecision(
-                id="gap_evidence_boundary",
-                title="证据规模或一致性不足：只展示待验证候选",
-                kind="pseudo_gap",
-                evidence=(
-                    f"当前有 {len(grounded_evidence)} 条可定位 limitation 证据，但尚未同时满足方向覆盖、"
-                    f"全文证据和同一失败模式独立佐证。候选论文：{top_papers}。"
-                ),
-                weakness="数量达标不等于语义一致；不同论文的 limitation 不能直接合并成方向级科研缺口。",
-                opportunity="先按失败模式聚类，再在统一 dataset、metric 和 baseline 下复核同一限制。",
-                novelty_risk="high",
-                feasibility="one-month",
-                support_status="insufficient",
-                confidence="low",
-                paper_ids=unique_preserve_order(
-                    [str(item.get("paper_id", "")) for item in grounded_evidence]
-                ),
-                evidence_refs=[build_gap_evidence_ref(item) for item in grounded_evidence[:3]],
-                validation_requirements=[
-                    "至少补足 2 篇独立论文中可定位、可比较的同类失败模式证据。",
-                    "同一失败模式至少由 2 篇独立论文的 PDF 全文直接支持。",
-                ],
-            ),
-        )
-
     for index, group in enumerate(groups, start=1):
-        if len(decisions) >= 4:
-            break
-        primary = group[0]
+        group = with_work_identities(group)
+        representatives = independent_gap_evidence(group)
+        primary = next(iter(representatives.values()), group[0])
         corroborated = is_corroborated_gap_group(group)
         conflict_detected = any(gap_evidence_has_conflict(item) for item in group)
         consistency_score = gap_group_consistency_score(group)
-        can_label_true_gap = decision_status == "complete" and corroborated
+        can_label_true_gap = decision_status != "blocked" and corroborated
         paper_ids = unique_preserve_order([str(item.get("paper_id", "")) for item in group])
         evidence_refs = [build_gap_evidence_ref(item) for item in group]
         evidence_lines = [
             format_grounded_gap_evidence(item)
-            for item in group[:3]
+            for item in group
         ]
         decisions.append(
             GapDecision(
@@ -494,11 +480,16 @@ def build_gap_decisions(
                 title=(
                     f"跨论文待验证缺口：{primary['title']}"
                     if can_label_true_gap
+                    else f"证据或作品标识冲突：{primary['title']}" if conflict_detected
                     else f"单篇/弱佐证限制：{primary['title']}"
                 ),
                 kind="true_gap" if can_label_true_gap else "engineering_gap",
-                evidence=" 独立证据：".join(
-                    ["同一失败模式已形成可追溯候选。" if corroborated else "当前仅能确认论文自身限制。", "；".join(evidence_lines)]
+                evidence=(
+                    f"{len(representatives)} 项独立研究，{len(group)} 条记录。"
+                    + ("同一失败模式形成待验证候选，不代表新颖性已证实。" if corroborated
+                       else "证据或标识冲突，不作独立佐证结论。" if conflict_detected
+                       else "未形成跨作品佐证。")
+                    + " 原始证据：" + "；".join(evidence_lines)
                 ),
                 weakness=(
                     "两篇独立论文报告了语义相近限制，但尚未证明它们由同一机制导致，也未完成相邻工作 novelty 检索。"
@@ -520,6 +511,9 @@ def build_gap_decisions(
                 confidence="medium" if can_label_true_gap else "low",
                 paper_ids=paper_ids,
                 evidence_refs=evidence_refs,
+                independent_work_count=len(representatives),
+                work_ids=list(representatives),
+                identity_warnings=gap_identity_warnings(group),
                 gap_signature=normalized_gap_signature(primary),
                 consistency_score=consistency_score,
                 conflict_detected=conflict_detected,
@@ -533,14 +527,46 @@ def build_gap_decisions(
     return decisions
 
 
+def gap_cards(paper_cards: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [version for current in paper_cards for version in (current, *current.get("gap_history", []))]
+
+
+def resolve_decision_works(
+    papers: list[dict[str, Any]], paper_cards: list[dict[str, Any]],
+) -> dict[str, GapWork]:
+    """Compare card snapshots to current metadata, including older versions."""
+    records = list(papers)
+    paper_ids = {p["id"] for p in papers if p.get("id")}
+    for card in gap_cards(paper_cards):
+        record = card.get("paper_id")
+        snapshot = card.get("gap_source") or {}
+        if record not in paper_ids or (snapshot.get("id") and snapshot["id"] != record):
+            continue
+        # Exact wording only flags ambiguity. It cannot be an authority alias.
+        signals = card.get("signals") if isinstance(card.get("signals"), dict) else {}
+        snippet = clean_signal_value(signals.get("limitation"))
+        records.append({
+            **snapshot, "paper_id": record,
+            "snippet": snippet if snippet and not snippet.startswith("当前证据不足") else "",
+        })
+    return resolve_gap_works(records)
+
+
 def collect_grounded_gap_evidence(
     papers: list[dict[str, Any]],
     paper_cards: list[dict[str, Any]],
+    identities: dict[str, GapWork] | None = None,
 ) -> list[dict[str, Any]]:
-    cards_by_paper_id = {str(card.get("paper_id") or ""): card for card in paper_cards if card.get("paper_id")}
+    identities = identities if identities is not None else resolve_decision_works(papers, paper_cards)
+    paper_by_id = {paper["id"]: paper for paper in papers if paper.get("id")}
     grounded: list[dict[str, Any]] = []
-    for paper in papers:
-        card = cards_by_paper_id.get(str(paper.get("id") or ""), {})
+    for card in gap_cards(paper_cards):
+        paper = paper_by_id.get(card.get("paper_id"))
+        if not paper:
+            continue
+        snapshot = card.get("gap_source") or {}
+        if snapshot.get("id") and snapshot["id"] != paper["id"]:
+            continue
         qualification = card_evidence_qualification(card)
         signals = card.get("signals") if isinstance(card.get("signals"), dict) else {}
         limitation = normalize_space(signals.get("limitation", ""))
@@ -588,6 +614,10 @@ def collect_grounded_gap_evidence(
             "page": page,
             "evidence_level": "abstract_only" if source == "metadata.abstract" else qualification.level,
             "verified_full_text": verified_pdf,
+            "paper_source": snapshot.get("source") or paper.get("source", ""),
+            "version": paper_version(card) or paper_version(snapshot) or paper_version(paper),
+            "artifact_id": card.get("artifact_id", ""),
+            **gap_work_fields(identities[paper["id"]]),
         }
         item["signature"] = build_gap_evidence_signature(item, signals)
         item["specific"] = gap_signature_is_specific(item["signature"])
@@ -667,7 +697,8 @@ def extract_gap_condition(text: str, failure_mode: str) -> str:
 
 def extract_gap_consequence(text: str) -> str:
     if re.search(
-        r"\blimited (?:to|by|in)\b|\bonly (?:supports?|covers?|evaluates?|handles?)\b|仅支持|仅覆盖|受限于",
+        r"\blimited (?:to|by|in)\b|\bonly (?:supports?|covers?|evaluates?|handles?)\b"
+        r"|\b(?:supports?|covers?|evaluates?|handles?) only\b|仅支持|仅覆盖|受限于",
         text,
     ):
         return "coverage_restriction"
@@ -733,15 +764,78 @@ def gap_signature_is_specific(signature: dict[str, str]) -> bool:
 
 
 def gap_evidence_has_conflict(item: dict[str, Any]) -> bool:
+    if item.get("counterevidence") or item.get("identity_status") == "conflicted":
+        return True
     text = normalize_space(f"{item.get('limitation', '')} {item.get('snippet', '')}").lower()
     return any(re.search(pattern, text, flags=re.IGNORECASE) for pattern in GAP_CONFLICT_PATTERNS)
+
+
+def gap_work_fields(identity: GapWork) -> dict[str, str]:
+    return {
+        "work_id": identity.work_id,
+        "aliases": ", ".join(identity.aliases),
+        "identity_status": identity.status,
+        "identity_warning": identity.warning,
+    }
+
+
+def with_work_identities(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Also require authority IDs for legacy callers providing raw snippets."""
+    if all("identity_status" in item for item in items):
+        return items
+    identities = resolve_gap_works(items)
+    return [
+        {**item, **gap_work_fields(identities[item["paper_id"]])}
+        if item.get("paper_id") in identities else item
+        for item in items
+    ]
+
+
+def gap_identity_warnings(items: list[dict[str, Any]]) -> list[str]:
+    return unique_preserve_order([item["identity_warning"] for item in items if item.get("identity_warning")])
+
+
+def independent_gap_evidence(items: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """One representative per identifiable work, never one vote per index or version."""
+    representatives = {}
+    for item in with_work_identities(items):
+        signature = normalized_gap_signature(item)
+        if (
+            item.get("identity_status") == "verified" and item.get("work_id")
+            and item.get("source") == "pdf.full_text" and item.get("verified_full_text") is True
+            and item.get("evidence_level", "full_text") == "full_text"
+            and re.fullmatch(r"[1-9][0-9]{0,8}", normalize_space(item.get("page")))
+            and normalize_space(item.get("section")).lower() not in {"", "unknown", "abstract"}
+            and all(normalize_space(item.get(key)) for key in ("paper_id", "snippet_id", "snippet"))
+            and gap_signature_is_specific(signature)
+            and (signature["consequence"] or extract_specific_gap_phrase(item["snippet"]))
+        ):
+            representatives.setdefault(item["work_id"], item)
+    return representatives
+
+
+def contradicts_exclusive_scope(original: dict[str, Any], other: dict[str, Any]) -> bool:
+    """A later version expanding an exclusive scope may have a different topic marker."""
+    if not original.get("work_id") or original["work_id"] != other.get("work_id"):
+        return False
+    signature = normalized_gap_signature(original)
+    if signature["consequence"] != "coverage_restriction":
+        return False
+    opposite = {"single-object": "multi-object", "multi-object": "single-object"}
+    other_scope = normalized_gap_signature(other)["failure_mode"]
+    if opposite.get(signature["failure_mode"]) != other_scope:
+        return False
+    return bool(re.search(
+        r"\b(?:covers?|includes?|supports?|evaluates?|handles?|extended to)\b|支持|覆盖|扩展到|包含",
+        normalize_space(other.get("snippet")), re.IGNORECASE,
+    ))
 
 
 def group_grounded_gap_evidence(
     grounded_evidence: list[dict[str, Any]],
 ) -> list[list[dict[str, Any]]]:
     groups: list[list[dict[str, Any]]] = []
-    for item in grounded_evidence:
+    for item in with_work_identities(grounded_evidence):
         for group in groups:
             # Complete-link grouping prevents A≈B and B≈C from silently
             # promoting A and C into one direction-level gap.
@@ -750,10 +844,27 @@ def group_grounded_gap_evidence(
                 break
         else:
             groups.append([item])
+    # Attach counterexamples *after* complete-link grouping. They are not
+    # independent votes and must never bridge unrelated positive observations.
+    by_work: dict[str, list[dict[str, Any]]] = {}
+    for group in groups:
+        for item in group:
+            if work_id := item.get("work_id"):
+                by_work.setdefault(work_id, []).append(item)
+    attached: set[int] = set()
+    for group in groups:
+        counters = {
+            id(other): other for item in group for other in by_work.get(item.get("work_id"), [])
+            if contradicts_exclusive_scope(item, other)
+        }
+        attached.update(counters)
+        group.extend({**item, "counterevidence": True} for item in counters.values())
+    # A version whose only contribution is counterevidence is already cited.
+    groups = [group for group in groups if not all(id(item) in attached for item in group)]
     return sorted(
         groups,
         key=lambda group: (
-            -len({normalize_space(item.get("paper_id", "")) for item in group}),
+            -len(independent_gap_evidence(group)),
             str(group[0].get("title", "")) if group else "",
         ),
     )
@@ -784,6 +895,12 @@ def gap_evidence_consistency_score(
     left_signature = normalized_gap_signature(left)
     right_signature = normalized_gap_signature(right)
     if not gap_signature_is_specific(left_signature) or not gap_signature_is_specific(right_signature):
+        return 0.0
+    if (left_signature["consequence"] and right_signature["consequence"]
+            and left_signature["consequence"] != right_signature["consequence"]
+            and not (gap_evidence_has_conflict(left) or gap_evidence_has_conflict(right))):
+        # Identical topics do not make coverage restrictions and measured
+        # degradation the same failure. Keep contradiction signals together.
         return 0.0
     score = (
         0.45 * signature_component_similarity(left_signature["failure_mode"], right_signature["failure_mode"])
@@ -839,33 +956,22 @@ def signature_component_similarity(left: str, right: str) -> float:
 
 
 def gap_group_consistency_score(group: list[dict[str, Any]]) -> float:
+    group = with_work_identities(group)
+    eligible = independent_gap_evidence(group)
     pair_scores = [
         gap_evidence_consistency_score(left, right)
         for index, left in enumerate(group)
         for right in group[index + 1 :]
-        if normalize_space(left.get("paper_id", ""))
-        != normalize_space(right.get("paper_id", ""))
+        if left.get("work_id") in eligible and right.get("work_id") in eligible
+        and left["work_id"] != right["work_id"]
     ]
     return round(min(pair_scores), 4) if pair_scores else 0.0
 
 
 def is_corroborated_gap_group(group: list[dict[str, Any]]) -> bool:
-    paper_ids = {
-        normalize_space(item.get("paper_id", ""))
-        for item in group
-        if normalize_space(item.get("paper_id", ""))
-    }
-    full_text_paper_ids = {
-        normalize_space(item.get("paper_id", ""))
-        for item in group
-        if normalize_space(item.get("paper_id", ""))
-        and normalize_space(item.get("source", "")) == "pdf.full_text"
-        and item.get("verified_full_text") is True
-        and gap_signature_is_specific(normalized_gap_signature(item))
-    }
+    group = with_work_identities(group)
     return (
-        len(paper_ids) >= 2
-        and len(full_text_paper_ids) >= 2
+        len(independent_gap_evidence(group)) >= 2
         and not any(gap_evidence_has_conflict(item) for item in group)
         and gap_group_consistency_score(group) >= 0.70
     )
@@ -873,6 +979,10 @@ def is_corroborated_gap_group(group: list[dict[str, Any]]) -> bool:
 
 def build_gap_evidence_ref(item: dict[str, Any]) -> dict[str, str]:
     return {
+        **{key: normalize_space(item.get(key, "")) for key in (
+            "work_id", "aliases", "version", "artifact_id", "paper_source", "identity_status", "identity_warning",
+        )},
+        "conflict": "true" if gap_evidence_has_conflict(item) else "false",
         "paper_id": normalize_space(item.get("paper_id", "")),
         "paper_title": normalize_space(item.get("title", "")),
         "snippet_id": normalize_space(item.get("snippet_id", "")),
@@ -895,6 +1005,8 @@ def format_grounded_gap_evidence(item: dict[str, Any]) -> str:
     )
     return (
         f"[paper_id={normalize_space(item.get('paper_id', '')) or 'unknown'}；"
+        f"work_id={item.get('work_id') or 'unknown'}；"
+        f"{item.get('paper_source') or 'unknown'} / {item.get('version') or 'unknown'}；"
         f"{normalize_space(item.get('snippet_id', '')) or 'source_snippet'}；"
         f"{normalize_space(item.get('source', '')) or 'unknown'}"
         f"{f'；{locator}' if locator else ''}] "
@@ -996,9 +1108,9 @@ def build_idea_validation(
         )
     anchor = corroborated_evidence[0]
     corroborating = corroborated_evidence[1]
-    evidence_label = f"{anchor['title']} / {anchor['snippet_id']} / {anchor['source']}"
+    evidence_label = f"{anchor['title']} / {anchor['work_id']} / {anchor['snippet_id']} / {anchor['source']}"
     corroborating_label = (
-        f"{corroborating['title']} / {corroborating['snippet_id']} / {corroborating['source']}"
+        f"{corroborating['title']} / {corroborating['work_id']} / {corroborating['snippet_id']} / {corroborating['source']}"
     )
     return IdeaValidation(
         idea=(
@@ -1037,10 +1149,26 @@ def build_evidence_quality(
     evidence_papers: list[dict[str, Any]],
     gap_evidence_papers: list[dict[str, Any]],
     paper_cards: list[dict[str, Any]],
+    *,
+    identities: dict[str, GapWork] | None = None,
+    grounded_evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    strong_count = sum(1 for paper in papers if normalize_space(paper.get("relevance_quality", "")).lower() == "strong")
-    medium_count = sum(1 for paper in papers if normalize_space(paper.get("relevance_quality", "")).lower() == "medium")
-    survey_only_count = max(0, len(evidence_papers) - len(gap_evidence_papers))
+    identities = identities if identities is not None else resolve_decision_works(papers, paper_cards)
+    if grounded_evidence is None:
+        grounded_evidence = collect_grounded_gap_evidence(gap_evidence_papers, paper_cards, identities)
+
+    def works(records: list[dict[str, Any]]) -> set[str]:
+        return {
+            identities[record["id"]].work_id for record in records
+            if record.get("id") in identities and identities[record["id"]].status == "verified"
+        }
+
+    strong = works([p for p in papers if normalize_space(p.get("relevance_quality")).lower() == "strong"])
+    medium = works([p for p in papers if normalize_space(p.get("relevance_quality")).lower() == "medium"])
+    evidence_works = works(evidence_papers)
+    gap_works = works(gap_evidence_papers)
+    independent = independent_gap_evidence(grounded_evidence)
+    grounded_works = {item["work_id"] for item in grounded_evidence if item.get("identity_status") == "verified"}
     evidence_paper_ids = {
         normalize_space(paper.get("id", ""))
         for paper in evidence_papers
@@ -1057,7 +1185,9 @@ def build_evidence_quality(
         paper_id = normalize_space(card.get("paper_id", ""))
         if paper_id not in evidence_paper_ids:
             continue
-        current = relevant_card_by_paper_id.get(paper_id)
+        # Unknown cards remain observable for diagnostics, but never contribute a vote.
+        work_key = identities[paper_id].work_id or paper_id
+        current = relevant_card_by_paper_id.get(work_key)
         current_level = (
             card_evidence_qualification(current).level
             if current
@@ -1065,24 +1195,35 @@ def build_evidence_quality(
         )
         candidate_level = card_evidence_qualification(card).level
         if current is None or card_level_rank.get(candidate_level, -1) >= card_level_rank.get(current_level, -1):
-            relevant_card_by_paper_id[paper_id] = card
+            relevant_card_by_paper_id[work_key] = card
     relevant_cards = list(relevant_card_by_paper_id.values())
     linked_card_count = len(relevant_cards)
     evidence_level_counts = count_card_evidence_levels(relevant_cards)
     if len(gap_evidence_papers) == 0:
         decision_status = "blocked"
-    elif linked_card_count == 0 or evidence_level_counts["full_text"] == 0:
+    elif len(independent) < 2:
         decision_status = "partial"
     else:
         decision_status = "complete"
     return {
         "decision_status": decision_status,
-        "total_paper_count": len(papers),
-        "strong_match_count": strong_count,
-        "medium_match_count": medium_count,
-        "evidence_paper_count": len(evidence_papers),
-        "gap_evidence_paper_count": len(gap_evidence_papers),
-        "survey_only_count": survey_only_count,
+        "paper_record_count": len(papers),
+        "total_paper_count": len(works(papers)),
+        "strong_match_count": len(strong),
+        "medium_match_count": len(medium - strong),
+        "evidence_paper_count": len(evidence_works),
+        "gap_evidence_paper_count": len(gap_works),
+        "gap_record_count": len(gap_evidence_papers),
+        "survey_only_count": len(evidence_works - gap_works),
+        "independent_work_count": len(independent),
+        "work_ids": list(independent),
+        "grounded_gap_record_count": len(grounded_evidence),
+        "grounded_gap_evidence_count": len(grounded_works),
+        "specific_gap_evidence_count": len(independent),
+        "identity_warnings": unique_preserve_order([
+            identities[p["id"]].warning for p in gap_evidence_papers
+            if p.get("id") in identities and identities[p["id"]].warning
+        ]),
         "linked_card_count": linked_card_count,
         "metadata_only_card_count": evidence_level_counts["metadata_only"],
         "abstract_only_card_count": evidence_level_counts["abstract_only"],
@@ -1133,8 +1274,8 @@ def card_has_verified_full_text(card: dict[str, Any] | None) -> bool:
 
 
 def build_evidence_quality_warnings(evidence_quality: dict[str, Any]) -> list[str]:
-    warnings: list[str] = []
-    gap_count = int(evidence_quality.get("gap_evidence_paper_count") or 0)
+    warnings: list[str] = list(evidence_quality.get("identity_warnings") or [])
+    gap_count = int(evidence_quality.get("gap_record_count") or 0)
     linked_card_count = int(evidence_quality.get("linked_card_count") or 0)
     full_text_count = int(evidence_quality.get("full_text_card_count") or 0)
     limited_card_count = int(evidence_quality.get("metadata_only_card_count") or 0) + int(
@@ -1148,16 +1289,14 @@ def build_evidence_quality_warnings(evidence_quality: dict[str, Any]) -> list[st
         warnings.append("当前 Paper Card 主要是摘要级/元数据级证据，不是全文级深读结论。")
     if int(evidence_quality.get("survey_only_count") or 0) > 0:
         warnings.append("Survey/review 论文只用于背景，不作为主要 gap evidence。")
-    grounded_count = int(evidence_quality.get("grounded_gap_evidence_count") or 0)
+    grounded_count = int(evidence_quality.get("grounded_gap_record_count") or 0)
     specific_count = int(evidence_quality.get("specific_gap_evidence_count") or 0)
     corroborated_count = int(evidence_quality.get("corroborated_gap_group_count") or 0)
     conflicted_count = int(evidence_quality.get("conflicted_gap_group_count") or 0)
     if gap_count > 0 and grounded_count == 0:
         warnings.append("未找到同时绑定 paper_id、原文 snippet 与 limitation 的 Gap evidence；不能生成确定性 gap。")
     elif grounded_count > 0 and specific_count < 2:
-        warnings.append("可定位 limitation 中少于 2 条包含具体 failure mode、条件与后果；不能升级为方向级 gap。")
-    elif grounded_count < 2:
-        warnings.append("方向级 Gap 至少需要 2 篇独立论文的可定位限制证据；当前只能作为单篇观察。")
+        warnings.append("具备已验证全文、页码和具体失败模式的独立研究不足 2 项；索引和版本不能重复佐证。")
     elif corroborated_count == 0:
         warnings.append("现有 limitation 没有形成两篇全文、相似度不低于 0.70 的跨论文失败模式；不能认定 true gap。")
     if conflicted_count:
@@ -1179,6 +1318,7 @@ def select_experiment_anchor(
     papers: list[dict[str, Any]],
     paper_cards: list[dict[str, Any]],
     intent: DecisionIntent | None = None,
+    conditions: dict[str, Any] | None = None,
 ) -> ExperimentAnchor | None:
     paper_by_id = {paper.get("id", ""): paper for paper in papers if paper.get("id")}
     candidates: list[ExperimentAnchor] = []
@@ -1189,7 +1329,7 @@ def select_experiment_anchor(
         merged_paper = merge_card_paper(card, paper)
         if is_survey_like(merged_paper, card):
             continue
-        anchor = build_experiment_anchor_candidate(merged_paper, card, intent)
+        anchor = build_experiment_anchor_candidate(merged_paper, card, intent, conditions)
         if anchor and anchor.score >= 3.0:
             candidates.append(anchor)
     if not candidates:
@@ -1246,6 +1386,7 @@ def build_experiment_anchor_candidate(
     paper: dict[str, Any],
     card: dict[str, Any],
     intent: DecisionIntent | None = None,
+    conditions: dict[str, Any] | None = None,
 ) -> ExperimentAnchor | None:
     title = normalize_space(paper.get("title") or card.get("paper_title") or card.get("id") or "Untitled paper")
     minimal = str(card.get("minimal_reproduction", "") or "").strip()
@@ -1265,14 +1406,14 @@ def build_experiment_anchor_candidate(
                 dataset,
                 verified_fields["metric"],
                 baseline,
-                card.get("sections_json", ""),
-                minimal,
+                *(text for _, text in paper_sections(card)),
             ],
         ),
     )
     score = 0.0
     reasons: list[str] = []
-    goal_alignment = score_anchor_goal_alignment(combined, intent)
+    compute = project_compute(paper.get("id", ""), conditions)
+    goal_alignment = score_anchor_goal_alignment(combined, intent, compute)
     if goal_alignment["excluded_matches"]:
         return None
 
@@ -1329,7 +1470,7 @@ def verified_experiment_signal_values(card: dict[str, Any]) -> dict[str, str] | 
     output: dict[str, str] = {}
     for field_name in ["claim", "dataset", "metric", "baseline"]:
         evidence = evidence_map.get(field_name)
-        values = verified_experiment_evidence_values(evidence)
+        values = verified_experiment_evidence_values(evidence, card, field_name)
         if values is None:
             return None
         value = ", ".join(values)
@@ -1339,37 +1480,44 @@ def verified_experiment_signal_values(card: dict[str, Any]) -> dict[str, str] | 
     return output
 
 
-def verified_experiment_evidence_values(evidence: object) -> list[str] | None:
+def verified_experiment_evidence_values(
+    evidence: object, card: dict[str, Any], field_name: str,
+) -> list[str] | None:
     if not isinstance(evidence, dict):
         return None
-    validation_errors = evidence.get("validation_errors")
-    if isinstance(validation_errors, list) and validation_errors:
+    if evidence.get("validation_errors") or evidence.get("field", field_name) != field_name:
         return None
-    availability = normalize_space(evidence.get("availability", "")).lower()
-    if availability and availability != "verified":
+    if evidence.get("availability") != "verified" or evidence.get("source") != "pdf.full_text":
         return None
-
-    refs_value = evidence.get("evidence_refs")
-    if isinstance(refs_value, list) and refs_value:
-        if not all(isinstance(ref, dict) for ref in refs_value):
+    paper_id = card.get("paper_id")
+    if not paper_id or (evidence.get("paper_id") and evidence["paper_id"] != paper_id):
+        return None
+    page_count = card_evidence_qualification(card).page_count
+    aliases = {"baseline": BASELINE_ALIASES, "dataset": DATASET_ALIASES, "metric": METRIC_ALIASES}
+    refs = evidence.get("evidence_refs")
+    if not isinstance(refs, list) or not refs:
+        return None
+    values = []
+    for ref in refs:
+        if not isinstance(ref, dict) or ref.get("validation_errors") or ref.get("source") != "pdf.full_text":
             return None
-        values: list[str] = []
-        for ref in refs_value:
-            if (
-                normalize_space(ref.get("source", "")) != "pdf.full_text"
-                or ref.get("validation_errors")
-            ):
-                return None
-            value = clean_signal_value(ref.get("canonical_value", ""))
-            if not value:
-                return None
-            values.append(value)
-        return unique_preserve_order(values)
-
-    if normalize_space(evidence.get("source", "")) != "pdf.full_text":
-        return None
-    value = clean_signal_value(evidence.get("canonical_value", ""))
-    return [value] if value else None
+        if ref.get("paper_id") and ref["paper_id"] != paper_id:
+            return None
+        page = normalize_space(ref.get("page"))
+        if not re.fullmatch(r"[1-9][0-9]{0,8}", page) or int(page) > page_count:
+            return None
+        if normalize_space(ref.get("section")).lower() in {"", "unknown", "references"}:
+            return None
+        value = clean_signal_value(ref.get("canonical_value"))
+        quote = normalize_space(ref.get("quote"))
+        variants = [value, *aliases.get(field_name, {}).get(value, [])]
+        if not value or not any(
+            re.search(r"(?<![a-z0-9])" + re.escape(term) + r"(?![a-z0-9])", quote, re.I)
+            for term in variants
+        ):
+            return None
+        values.append(value)
+    return unique_preserve_order(values)
 
 
 def split_signal_values(value: str) -> list[str]:
@@ -1457,7 +1605,7 @@ def build_unblock_suggestions(
             )
             for field_name in missing_by_field:
                 evidence = evidence_map.get(field_name)
-                if verified_experiment_evidence_values(evidence) is None:
+                if verified_experiment_evidence_values(evidence, card, field_name) is None:
                     missing_by_field[field_name].append(paper_title)
 
     field_hints = {
@@ -1479,7 +1627,10 @@ def build_experiment_plan_from_anchor(
     focus: str,
     unblock_suggestions: list[str] | None = None,
     intent: DecisionIntent | None = None,
+    conditions: dict[str, Any] | None = None,
 ) -> ExperimentPlan:
+    details = execution_details(anchor, conditions)
+    readiness_checks, assumptions = summarize_checks(details)
     if anchor is None:
         suggestions = unblock_suggestions or [
             "补充一篇非 survey/review 的方法或 benchmark 论文。",
@@ -1507,26 +1658,11 @@ def build_experiment_plan_from_anchor(
             failure_criterion="继续只能命中 survey/review/overview，或 Paper Card 明确写着需要补充 PDF/实验细节。",
             unblock_suggestions=suggestions,
             goal_alignment=blocked_goal_alignment(intent),
-            readiness_checks={
-                "anchor": "blocked: 缺少四个核心字段均通过 PDF 全文校验的 anchor",
-                "dataset": "unknown: 尚无可信 anchor",
-                "baseline": "unknown: 尚无可信 anchor",
-                "metric": "unknown: 尚无可信 anchor",
-                "code_or_api": "unknown: 尚无可信 anchor",
-                "model_version": "unknown: 尚无可信 anchor",
-                "sample_size": "unknown: 尚无可信 anchor",
-                "seed": "unknown: 尚无可信 anchor",
-                "run_protocol": "unknown: 尚无可信 anchor",
-                "compute": "unknown: 尚无可信 anchor",
-                "resource_budget": "unknown: 尚无可信 anchor",
-                "annotation": "unknown: 尚无可信 anchor",
-                "success_threshold": "unknown: 尚无可信 anchor",
-                "stopping_threshold": "unknown: 尚无可信 anchor",
-            },
+            readiness_checks=readiness_checks,
+            execution_details=details,
             assumptions=[],
         )
 
-    readiness_checks, assumptions = build_readiness_checks(anchor)
     if anchor.goal_alignment.get("status") == "mismatch":
         missing_constraints = [
             normalize_space(item)
@@ -1539,6 +1675,11 @@ def build_experiment_plan_from_anchor(
         missing_constraints = unique_preserve_order(missing_constraints)
         missing_label = "、".join(missing_constraints) or "未解析的目标硬约束"
         readiness_checks["goal_constraints"] = f"blocked: 缺少 {missing_label}"
+        details["goal_constraints"] = {
+            "status": "blocked", "source": "goal_alignment", "subject": "project",
+            "value": "", "unit": "", "reason": f"缺少 {missing_label}",
+            "remedy": "选择满足目标硬约束的锚点，并核对本项目执行记录。",
+        }
         suggestions = [
             f"补齐目标硬约束：{missing_label}。",
             "如果约束来自用户资源上限，请补充模型版本、精度、batch size、显存估算和实测峰值。",
@@ -1560,6 +1701,7 @@ def build_experiment_plan_from_anchor(
             unblock_suggestions=suggestions,
             goal_alignment=anchor.goal_alignment,
             readiness_checks=readiness_checks,
+            execution_details=details,
             assumptions=unique_preserve_order([*assumptions, *missing_constraints]),
         )
     execution_unknowns = [
@@ -1594,23 +1736,24 @@ def build_experiment_plan_from_anchor(
         resources=(
             f"Anchor reason: {anchor.reason}。目标周期：{budget_label}。"
             + (
-                "执行条件已经由 Paper Card 中的显式协议字段确认。"
+                "本项目已记录锚点对应的执行参数与访问核验依据，未实际运行本实验。"
                 if plan_status == "ready"
                 else "科研锚点完整，但样本量、算力、模型/API、seed 或阈值仍有未知项。"
             )
         ),
         timeline=timeline,
         success_criterion=(
-            extract_execution_detail(anchor, ["Success threshold", "Success criterion", "成功阈值"])
-            or f"在 `{anchor.paper_title}` 的预注册设置下达到明确成功阈值，并定位至少一个稳定失败模式。"
+            details["success_threshold"]["value"] if details["success_threshold"]["status"] == "ready"
+            else details["success_threshold"]["remedy"]
         ),
         failure_criterion=(
-            extract_execution_detail(anchor, ["Stop threshold", "Stopping criterion", "停止阈值", "Failure threshold"])
-            or "未达到预注册阈值或结果只来自个别样本时停止，不把不稳定现象解释为支持 anchor claim。"
+            details["stopping_threshold"]["value"] if details["stopping_threshold"]["status"] == "ready"
+            else details["stopping_threshold"]["remedy"]
         ),
         unblock_suggestions=partial_suggestions,
         goal_alignment=anchor.goal_alignment,
         readiness_checks=readiness_checks,
+        execution_details=details,
         assumptions=assumptions,
     )
 
@@ -1944,7 +2087,9 @@ def infer_time_budget_days(goal: str) -> int | None:
     return None
 
 
-def score_anchor_goal_alignment(combined: str, intent: DecisionIntent | None) -> dict[str, Any]:
+def score_anchor_goal_alignment(
+    combined: str, intent: DecisionIntent | None, compute: str = "",
+) -> dict[str, Any]:
     if intent is None:
         return {
             "status": "not_specified",
@@ -1961,6 +2106,7 @@ def score_anchor_goal_alignment(combined: str, intent: DecisionIntent | None) ->
         term
         for term in intent.required_terms
         if goal_term_present(combined.lower(), term)
+        or (re.fullmatch(r"\d+gb|gpu|single", term, re.I) and goal_term_present(compute.lower(), term))
     ]
     excluded_matches = score_term_overlap(
         combined,
@@ -1984,7 +2130,7 @@ def score_anchor_goal_alignment(combined: str, intent: DecisionIntent | None) ->
         if len(intent.required_terms) == 2
         else 0.6
     )
-    hard_constraint_checks = evaluate_explicit_goal_constraints(combined, intent.raw_goal)
+    hard_constraint_checks = evaluate_explicit_goal_constraints(combined, intent.raw_goal, compute)
     constraint_groups = build_constraint_groups(combined, intent.raw_goal)
     matched_hard_constraints = [
         label for label, is_satisfied in hard_constraint_checks if is_satisfied
@@ -2069,7 +2215,9 @@ def build_constraint_groups(combined: str, raw_goal: str) -> list[dict[str, Any]
     return groups
 
 
-def evaluate_explicit_goal_constraints(combined: str, raw_goal: str) -> list[tuple[str, bool]]:
+def evaluate_explicit_goal_constraints(
+    combined: str, raw_goal: str, compute: str = "",
+) -> list[tuple[str, bool]]:
     goal = normalize_space(raw_goal)
     lower_goal = goal.lower()
     lower_combined = combined.lower()
@@ -2078,7 +2226,7 @@ def evaluate_explicit_goal_constraints(combined: str, raw_goal: str) -> list[tup
     )
     if (
         not any(marker in lower_goal for marker in GOAL_REQUIRED_MARKERS)
-        and not re.search(r"\b\d{1,3}\s*gb\b", lower_goal)
+        and not re.search(r"(?<!\d)\d{1,3}\s*gb(?![a-z])|单卡|单张.+gpu|\bsingle gpu", lower_goal)
         and not has_action_constraint
     ):
         return []
@@ -2091,17 +2239,17 @@ def evaluate_explicit_goal_constraints(combined: str, raw_goal: str) -> list[tup
             return
         checks.append((label, satisfied))
 
-    memory_match = re.search(r"\b(\d{1,3})\s*gb\b", lower_goal)
+    memory_match = re.search(r"(?<!\d)(\d{1,3})\s*gb(?![a-z])", lower_goal)
     if memory_match:
         memory_label = f"{memory_match.group(1)}GB"
-        add_check(memory_label, bool(re.search(rf"\b{memory_match.group(1)}\s*gb\b", lower_combined)))
+        add_check(memory_label, bool(re.search(rf"(?<!\d){memory_match.group(1)}\s*gb(?![a-z])", compute.lower())))
     if re.search(r"(?:single|one)\s+(?:[a-z0-9-]+\s+){0,2}gpu|单张\s*\d*\s*(?:gb)?\s*gpu|单卡", lower_goal):
         add_check(
             "single GPU",
             bool(
                 re.search(
-                    r"(?:single|one)\s+(?:[a-z0-9-]+\s+){0,2}gpu|单张\s*\d*\s*(?:gb)?\s*gpu|单卡",
-                    lower_combined,
+                    r"(?:single|one|1)\s+(?:[a-z0-9-]+\s+){0,2}gpu|单张\s*\d*\s*(?:gb)?\s*gpu|单卡|\b1\s*[x×]\s*(?:[ahvlt]\d+|rtx)",
+                    compute.lower(),
                 )
             ),
         )
@@ -2284,124 +2432,15 @@ def blocked_goal_alignment(intent: DecisionIntent | None) -> dict[str, Any]:
     }
 
 
-def build_readiness_checks(anchor: ExperimentAnchor) -> tuple[dict[str, str], list[str]]:
-    paper = anchor.paper
-    card = anchor.card
-    combined = normalize_space(f"{card.get('minimal_reproduction', '')} {card.get('sections_json', '')}")
-    lower = combined.lower()
-    code_value = normalize_space(paper.get("code", ""))
-    code_ready = bool(
-        code_value
-        and code_value.lower() not in {"unknown", "none", "n/a"}
-        and re.match(r"https?://", code_value, flags=re.IGNORECASE)
-    )
-    api_provider = extract_execution_detail(anchor, ["Provider", "API provider"])
-    api_model = extract_execution_detail(anchor, ["Model", "Model version"])
-    api_access = extract_execution_detail(anchor, ["API access", "Access"])
-    api_ready = bool(
-        api_provider
-        and api_model
-        and re.search(r"\b(?:ready|granted|available|verified)\b|已开通|可用", api_access, flags=re.IGNORECASE)
-    )
-    model_version = (
-        extract_execution_detail(anchor, ["Model version", "Model"])
-        or next(
-            (
-                name
-                for name in split_signal_values(anchor.baseline)
-                if re.search(r"\d", name)
-            ),
-            "",
-        )
-    )
-    sample_size = extract_execution_detail(anchor, ["Sample size", "Samples", "样本量"])
-    seed = extract_execution_detail(anchor, ["Seed", "Random seed", "随机种子"])
-    protocol = extract_execution_detail(anchor, ["Protocol", "Run protocol", "Command", "运行协议"])
-    compute = extract_execution_detail(anchor, ["Compute", "Device", "Hardware", "算力", "设备"])
-    if not compute:
-        compute_match = re.search(
-            r"\b(?:\d+\s*[x×]\s*)?(?:a100|h100|v100|rtx\s*\d{3,4}|gpu|cpu|tpu)"
-            r"(?:\s+\d{1,3}\s*gb)?\b",
-            combined,
-            flags=re.IGNORECASE,
-        )
-        compute = normalize_space(compute_match.group(0)) if compute_match else ""
-    resource_budget = extract_execution_detail(
-        anchor,
-        ["Resource budget", "Budget", "Request budget", "资源预算", "费用上限"],
-    )
-    success_threshold = extract_execution_detail(
-        anchor,
-        ["Success threshold", "Success criterion", "成功阈值"],
-    )
-    stopping_threshold = extract_execution_detail(
-        anchor,
-        ["Stop threshold", "Stopping criterion", "Failure threshold", "停止阈值"],
-    )
-    annotation_required = any(
-        marker in lower
-        for marker in ["annotat", "human evaluation", "labeling", "标注", "人工评测"]
-    )
-    annotation_protocol = extract_execution_detail(
-        anchor,
-        ["Annotation protocol", "Annotation", "标注协议"],
-    )
-    checks = {
-        "anchor": f"ready: {anchor.paper_title}",
-        "dataset": f"ready: {anchor.dataset}",
-        "baseline": f"ready: {anchor.baseline}",
-        "metric": f"ready: {', '.join(anchor.metrics)}",
-        "code_or_api": (
-            f"ready: {code_value}"
-            if code_ready
-            else f"ready: {api_provider} / {api_model} / access verified"
-            if api_ready
-            else "unknown: 未发现可验证代码仓库，或缺少 provider/model/API 权限状态"
-        ),
-        "model_version": f"ready: {model_version}" if model_version else "unknown: 未指定精确模型版本",
-        "sample_size": f"ready: {sample_size}" if sample_size else "unknown: 未指定样本量或数据子集规模",
-        "seed": f"ready: {seed}" if seed else "unknown: 未指定随机 seed",
-        "run_protocol": f"ready: {protocol}" if protocol else "unknown: 未给出运行命令或冻结协议",
-        "compute": f"ready: {compute}" if compute else "unknown: 未说明设备、显存或 API 配额",
-        "resource_budget": (
-            f"ready: {resource_budget}"
-            if resource_budget
-            else "unknown: 未说明运行时长、请求量或费用上限"
-        ),
-        "annotation": (
-            f"ready: {annotation_protocol}"
-            if annotation_required and annotation_protocol
-            else "unknown: 实验需要人工评测，但未说明标注协议与工时"
-            if annotation_required
-            else "not_required: 使用既有标注与自动指标，不新增人工标注"
-        ),
-        "success_threshold": (
-            f"ready: {success_threshold}"
-            if success_threshold
-            else "unknown: 未预注册数值化成功阈值"
-        ),
-        "stopping_threshold": (
-            f"ready: {stopping_threshold}"
-            if stopping_threshold
-            else "unknown: 未预注册停止或失败阈值"
-        ),
-    }
-    assumptions = [
-        detail.replace("unknown: ", "")
-        for detail in checks.values()
-        if detail.startswith("unknown:")
-    ]
-    return checks, assumptions
+def build_readiness_checks(
+    anchor: ExperimentAnchor, conditions: dict[str, Any] | None = None,
+) -> tuple[dict[str, str], list[str]]:
+    return summarize_checks(execution_details(anchor, conditions))
 
 
 def extract_execution_detail(anchor: ExperimentAnchor, labels: list[str]) -> str:
-    source = "\n".join(
-        [
-            str(anchor.card.get("minimal_reproduction", "") or ""),
-            str(anchor.card.get("sections_json", "") or ""),
-        ],
-    )
-    return extract_labeled_value(source, labels)
+    value, _ = paper_setting(paper_sections(anchor.card), labels)
+    return value
 
 
 def build_intent_timeline(anchor: ExperimentAnchor, intent: DecisionIntent | None) -> list[str]:
@@ -2449,8 +2488,19 @@ def infer_focus(project: dict[str, Any], papers: list[dict[str, Any]], paper_car
     return project.get("field") or project.get("keyword") or "AI research reliability"
 
 
+def render_gap_summary(bundle: ResearchDecisionBundle) -> str:
+    quality = bundle.evidence_quality
+    return "\n".join([
+        f"- 可定位全文限制：独立作品 {quality.get('independent_work_count', '待核对')} 项；"
+        f"来源记录 {quality.get('grounded_gap_record_count', '待核对')} 条；"
+        f"冲突组 {quality.get('conflicted_gap_group_count', '待核对')} 个。",
+        "- 同一作品的不同来源与版本只计一次；候选缺口不等于新颖性证明。",
+        *(f"- 标识核查：{warning}" for warning in quality.get("identity_warnings", [])),
+    ])
+
+
 def render_gap_board_markdown(bundle: ResearchDecisionBundle) -> str:
-    blocks = ["# Gap Board", f"Project: {bundle.project_title}"]
+    blocks = ["# Gap Board", f"Project: {bundle.project_title}", render_gap_summary(bundle)]
     if bundle.decision_intent:
         blocks.append(
             "\n".join(
@@ -2471,6 +2521,9 @@ def render_gap_board_markdown(bundle: ResearchDecisionBundle) -> str:
                     f"## {gap.title}",
                     f"- Type: {gap.kind}",
                     f"- Support: {gap.support_status}",
+                    f"- 独立作品：{gap.independent_work_count}（{', '.join(gap.work_ids) or '无'}）",
+                    f"- 冲突：{'有' if gap.conflict_detected else '未检测到'}",
+                    *(f"- 标识核查：{warning}" for warning in gap.identity_warnings),
                     f"- Confidence: {gap.confidence}",
                     f"- Novelty risk: {gap.novelty_risk}",
                     f"- Feasibility: {gap.feasibility}",
@@ -2478,14 +2531,16 @@ def render_gap_board_markdown(bundle: ResearchDecisionBundle) -> str:
                     f"- Weakness: {gap.weakness}",
                     f"- Opportunity: {gap.opportunity}",
                     "- Paper IDs: " + (", ".join(gap.paper_ids) if gap.paper_ids else "none"),
-                    "- Evidence refs: "
+                    "- Evidence refs:\n"
                     + (
-                        "; ".join(
-                            f"{ref.get('paper_id', '')}/{ref.get('snippet_id', '')}/{ref.get('source', '')}"
+                        "\n".join(
+                            f"  - {ref.get('paper_id', '')}/{ref.get('snippet_id', '')}/{ref.get('source', '')}"
+                            f"；索引 {ref.get('paper_source') or '未知'}；版本 {ref.get('version') or '未知'}"
+                            f"；卡片 {ref.get('artifact_id') or '未知'}；关联 {ref.get('aliases') or '未知'}"
                             for ref in gap.evidence_refs
                         )
                         if gap.evidence_refs
-                        else "none"
+                        else "  - none"
                     ),
                     "- Validation requirements:\n"
                     + (
@@ -2505,6 +2560,7 @@ def render_validation_markdown(bundle: ResearchDecisionBundle) -> str:
         [
             "# Idea Validation Report",
             f"Project: {bundle.project_title}",
+            render_gap_summary(bundle),
             f"## Idea\n{report.idea}",
             f"## Why Not Incremental\n{report.why_not_incremental}",
             f"## Difference From Existing Work\n{report.difference_from_existing_work}",
@@ -2533,6 +2589,14 @@ def render_experiment_markdown(bundle: ResearchDecisionBundle) -> str:
             + "\n".join(f"- {key}: {value}" for key, value in plan.goal_alignment.items()),
             "## Readiness Checks\n"
             + "\n".join(f"- {key}: {value}" for key, value in plan.readiness_checks.items()),
+            "## 执行依据（论文配置不代表项目已具备资源）\n"
+            + "\n".join(
+                f"- {key} · {item['subject']} · {item['status']}：{item['value'] or '—'}"
+                f"（{item['source']}）{item['reason']} {item['remedy']}"
+                + (f" · 论文参考：{item['paper_value']}（{item['paper_status']}；{item['paper_source']}）"
+                   if item.get("paper_value") else "")
+                for key, item in plan.execution_details.items()
+            ),
             "## Explicit Assumptions\n"
             + ("\n".join(f"- {item}" for item in plan.assumptions) if plan.assumptions else "- none"),
             "## Timeline\n" + "\n".join(f"- {step}" for step in plan.timeline),

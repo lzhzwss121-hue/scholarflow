@@ -4,6 +4,7 @@ import type {
   ApiArtifactSummary,
   ApiDirectionReviewResponse,
   ApiDirectionReviewRunStatusResponse,
+  ApiExecutionConditions,
   ApiPaper,
   ApiPaperCard,
   ApiProject,
@@ -15,6 +16,7 @@ import type {
 import { isAbortError, isRetrievalWarning, normalizeApiError } from "../apiClient";
 import { getArtifact, saveArtifact } from "../services/artifactService";
 import { memoryEvidence } from "../lib/memoryEvidence";
+import { normalizeResearchDecision } from "../lib/decisionState";
 import { searchProjectLiterature } from "../services/literatureService";
 import {
   createProjectPaperCard,
@@ -125,9 +127,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
   const [paperCardFeedback, setPaperCardFeedback] = useState<WorkflowViewModel["paperCardFeedback"]>(null);
   const [latestPaperCard, setLatestPaperCard] = useState<ApiPaperCard | null>(null);
   const [paperCards, setPaperCards] = useState<ApiPaperCard[]>([]);
-  const [decisionGoal, setDecisionGoal] = useState(
-    "基于当前 paper table 和 paper card，找出最值得做的一周最小实验方向。",
-  );
+  const [decisionGoal, setDecisionGoal] = useState("");
   const [decisionBusy, setDecisionBusy] = useState(false);
   const [researchDecision, setResearchDecision] = useState<ApiResearchDecisionResponse | null>(null);
   const [hydrationWarnings, setHydrationWarnings] = useState<string[]>([]);
@@ -492,7 +492,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     if (restored.researchDecision) {
       setResearchDecision(restored.researchDecision);
       const restoredGoal = restored.researchDecision.decision_intent?.raw_goal?.trim();
-      if (restoredGoal) {
+      if (restoredGoal !== undefined) {
         setDecisionGoal(restoredGoal);
       }
     }
@@ -510,6 +510,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     setRagBusy(false);
     setRagMessage("原文 RAG 尚未查询。");
     setResearchDecision(null);
+    setDecisionGoal("");
     setDecisionBusy(false);
     setLatestPaperCard(null);
     setPaperCards([]);
@@ -978,14 +979,14 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     }
   }
 
-  async function handleCreateResearchDecision() {
+  async function handleCreateResearchDecision(conditions?: ApiExecutionConditions) {
     if (!activeProject) {
       setApiMessage("没有可写入的后端项目，请先创建或启动 API。");
-      return;
+      return false;
     }
     if (isDemoProject(activeProject.id)) {
       blockDemoProjectAction();
-      return;
+      return false;
     }
 
     const projectId = activeProject.id;
@@ -1001,21 +1002,25 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
         projectId,
         {
           goal: decisionGoal,
+          execution_conditions: conditions,
         },
         { signal: guard.signal },
       );
       if (!guard.isCurrent() || activeProjectIdRef.current !== projectId) {
-        return;
+        return false;
       }
-      setResearchDecision(result);
+      setResearchDecision(normalizeResearchDecision(result));
       setLastSavedArtifact(result.artifacts[result.artifacts.length - 1] ?? null);
       applyBackendWorkflowSteps(result.workflow_steps);
       setApiMessage(`研究决策已生成：${result.gaps.length} gaps + experiment plan`);
       await loadProjectResources(projectId, guard);
+      return true;
     } catch (error) {
       if (!isAbortError(error) && guard.isCurrent()) {
-        setApiMessage(formatApiFailure(error, "生成研究决策失败，请确认已有 paper table 或 paper card。"));
+        setApiMessage(conditions ? "执行条件保存失败，请检查字段与访问核验依据。" :
+          formatApiFailure(error, "生成研究决策失败，请确认已有 paper table 或 paper card。"));
       }
+      return false;
     } finally {
       stopProgress();
       setDecisionBusy(false);
@@ -1465,10 +1470,13 @@ function isDecisionEvidencePartial(decision: ApiResearchDecisionResponse | null)
     return false;
   }
   const groundedCount = Number(quality.grounded_gap_evidence_count ?? 0);
+  const independentCount = Number(quality.independent_work_count ?? 0);
   const specificCount = Number(quality.specific_gap_evidence_count ?? 0);
   const corroboratedCount = Number(quality.corroborated_gap_group_count ?? 0);
   const conflictedCount = Number(quality.conflicted_gap_group_count ?? 0);
   return (
+    !Number.isInteger(independentCount) ||
+    independentCount < 2 ||
     !Number.isFinite(groundedCount) ||
     groundedCount < 2 ||
     !Number.isFinite(specificCount) ||

@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from scholarflow_api.database import get_connection, new_id, utc_now
+from scholarflow_api.gap_identity import paper_aliases, paper_version, source_record_key
 from scholarflow_api.integrations.http import open_url
 from scholarflow_api.text_utils import extract_terms, score_term_overlap
 
@@ -617,6 +618,8 @@ def search_arxiv(query: str, max_results: int, relaxed: bool = False) -> list[Pa
                 url = link.attrib.get("href", "")
             if link.attrib.get("type") == "application/pdf":
                 pdf_url = link.attrib.get("href", "")
+        atom_id = normalize_space(find_text(entry, "atom:id", namespace))
+        arxiv_id = extract_arxiv_identifier(atom_id)
         primary_category = entry.find("arxiv:primary_category", namespace)
         category = primary_category.attrib.get("term", "") if primary_category is not None else ""
         papers.append(
@@ -628,11 +631,13 @@ def search_arxiv(query: str, max_results: int, relaxed: bool = False) -> list[Pa
                 type="Preprint",
                 venue=f"arXiv {category}".strip(),
                 source="arxiv",
-                url=url,
+                url=url or atom_id,
                 pdf_url=pdf_url,
                 relation="待排序：由 ScholarFlow 根据关键词相关性计算。",
                 priority="Medium",
-                arxiv_id=extract_arxiv_identifier(" ".join([url, pdf_url])),
+                doi=normalize_space(find_text(entry, "arxiv:doi", namespace)).lower(),
+                arxiv_id=(arxiv_id + paper_version({"url": atom_id}) if arxiv_id
+                          else extract_arxiv_identifier(" ".join([url, pdf_url]))),
             ),
         )
 
@@ -886,30 +891,16 @@ def rank_and_deduplicate(candidates: list[PaperCandidate], query: str) -> list[P
 
 def rank_and_deduplicate_result(candidates: list[PaperCandidate], query: str) -> RankedPaperSet:
     deduped: dict[str, PaperCandidate] = {}
-    aliases: dict[str, str] = {}
-    for index, candidate in enumerate(candidates):
-        keys = candidate_identity_keys(candidate)
-        key = next(
-            (aliases[item] for item in keys if item in aliases),
-            keys[0] if keys else f"record:{index}",
-        )
+    for candidate in candidates:
+        # Only collapse repeat hits of one source edition. Work-level voting
+        # happens after ingestion, when all alias bridges can be examined.
+        candidate_identity_keys(candidate)
+        key = source_record_key(vars(candidate))
         existing = deduped.get(key)
         if existing is None:
             deduped[key] = candidate
-            for identity in keys:
-                aliases[identity] = key
-            continue
-        if source_rank(candidate.source) > source_rank(existing.source):
-            merge_candidate_access(candidate, existing)
-            deduped[key] = candidate
         else:
             merge_candidate_access(existing, candidate)
-        for identity in {
-            *keys,
-            *candidate_identity_keys(existing),
-            *candidate_identity_keys(deduped[key]),
-        }:
-            aliases[identity] = key
 
     intent = build_query_intent(query)
     ranked: list[PaperCandidate] = []
@@ -962,18 +953,13 @@ def candidate_identity_keys(candidate: PaperCandidate) -> list[str]:
         " ".join([candidate.url, candidate.pdf_url])
     )
     openalex_id = normalize_space(candidate.openalex_id).upper()
-    title_key = canonical_title_identity(candidate.title)
-    keys = [
-        f"doi:{doi}" if doi else "",
-        f"arxiv:{arxiv_id}" if arxiv_id else "",
-        f"openalex:{openalex_id}" if openalex_id else "",
-        title_key,
-    ]
     candidate.doi = doi
     candidate.arxiv_id = arxiv_id
     candidate.openalex_id = openalex_id
-    candidate.canonical_work_id = title_key or next((item for item in keys if item), "")
-    return [item for item in keys if item]
+    keys = sorted(paper_aliases(vars(candidate)), key=lambda key: (not key.startswith("doi:"), key))
+    if not candidate.canonical_work_id or candidate.canonical_work_id.startswith("title:"):
+        candidate.canonical_work_id = keys[0] if keys else canonical_title_identity(candidate.title)
+    return keys
 
 
 def canonical_title_identity(title: str) -> str:
@@ -988,12 +974,11 @@ def canonical_title_identity(title: str) -> str:
 
 
 def extract_arxiv_identifier(value: str) -> str:
-    match = re.search(
-        r"(?:arxiv(?:\.org)?/(?:abs|pdf)/|arxiv:)([a-z-]+/\d{7}|\d{4}\.\d{4,5})(?:v\d+)?",
-        normalize_space(value),
-        re.IGNORECASE,
-    )
-    return match.group(1).lower() if match else ""
+    for token in value.split():
+        for alias in paper_aliases({"url": token}):
+            if alias.startswith("arxiv:"):
+                return alias.removeprefix("arxiv:")
+    return ""
 
 
 def derive_arxiv_pdf_url(url: str) -> str:
@@ -1432,10 +1417,6 @@ def unique_preserve_order(values: list[str]) -> list[str]:
             seen.add(key)
             output.append(value)
     return output
-
-
-def source_rank(source: str) -> int:
-    return {"arxiv": 3, "openalex": 2}.get(source, 1)
 
 
 def find_text(element: ET.Element, path: str, namespace: dict[str, str]) -> str:

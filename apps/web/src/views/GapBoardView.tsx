@@ -64,6 +64,7 @@ import {
 } from "../mockData";
 import { RagAnswerPanel } from "../components/RagAnswerPanel";
 import { isRetrievalWarning } from "../apiClient";
+import { executionLabel, independentCount } from "../lib/decisionState";
 import {
   normalizeEvidencePack,
   normalizeResearchSight,
@@ -119,12 +120,18 @@ export function GapBoardView({
   onGoalChange: (goal: string) => void;
 }) {
   const gaps = decision?.gaps ?? [];
-  const decisionStatus = decision?.decision_status ?? "complete";
+  const decisionStatus = decision?.decision_status ?? "partial";
   const evidenceQuality = decision?.evidence_quality ?? {};
-  const groundedGapCount = Number(evidenceQuality.grounded_gap_evidence_count ?? 0);
-  const specificGapCount = Number(evidenceQuality.specific_gap_evidence_count ?? 0);
+  const workCount = independentCount(evidenceQuality.independent_work_count);
+  const recordCount = independentCount(evidenceQuality.paper_record_count);
+  const identityWarnings = Array.isArray(evidenceQuality.identity_warnings)
+    ? evidenceQuality.identity_warnings.filter((warning): warning is string => typeof warning === "string") : [];
+  const groundedRecordCount = independentCount(evidenceQuality.grounded_gap_record_count);
   const corroboratedGapCount = Number(evidenceQuality.corroborated_gap_group_count ?? 0);
-  const conflictedGapCount = Number(evidenceQuality.conflicted_gap_group_count ?? 0);
+  const conflictedGapCount = independentCount(evidenceQuality.conflicted_gap_group_count);
+  const missingConditions = Object.entries(decision?.experiment?.execution_details ?? {})
+    .filter(([, field]) => !["ready", "not_required"].includes(field.status))
+    .map(([key]) => executionLabel(key));
   const decisionEvidenceBoundary = buildDecisionEvidenceBoundary(decision);
   const isConservative = Boolean(decision && (decisionStatus !== "complete" || decisionEvidenceBoundary));
 
@@ -148,7 +155,7 @@ export function GapBoardView({
         </div>
         <label>
           决策目标
-          <textarea value={goal} onChange={(event) => onGoalChange(event.target.value)} />
+          <textarea value={goal} placeholder="可选：填写要验证的问题或对比方法" onChange={(event) => onGoalChange(event.target.value)} />
         </label>
         {decision?.decision_intent ? (
           <div className="decision-intent-summary" aria-label="parsed decision intent">
@@ -176,15 +183,19 @@ export function GapBoardView({
         {decision ? (
           <div className="validation-summary">
             <strong>研究判断 · {formatDecisionStatus(decisionStatus)}</strong>
-            <p>{decision.validation.idea}</p>
+            <p>{workCount === undefined ? "旧记录未核对作品身份，请重新生成研究决策。" : decision.validation.idea}</p>
+            <p>同一作品的多个来源和版本只计一次。候选缺口不等于新颖性证明。</p>
             <span className={`risk ${decision.validation.novelty_risk}`}>
               新颖性风险：{formatRiskLevel(decision.validation.novelty_risk)}
             </span>
             <span>实施周期：{formatFeasibility(decision.validation.feasibility)}</span>
-            <span>可定位限制 {groundedGapCount}</span>
-            <span>满足具体性要求 {specificGapCount}</span>
-            <span>全文跨论文一致 {corroboratedGapCount} 组</span>
-            <span>冲突证据 {conflictedGapCount} 组</span>
+            {recordCount !== undefined ? <span>论文记录 {recordCount}</span> : null}
+            {groundedRecordCount !== undefined ? <span>可定位限制 {groundedRecordCount} 条</span> : null}
+            <span>{workCount === undefined ? "独立作品数待核对" : `独立作品 ${workCount}`}</span>
+            {workCount !== undefined ? <span>独立作品全文一致 {corroboratedGapCount} 组</span> : null}
+            <span>冲突证据 {conflictedGapCount === undefined ? "待核对" : `${conflictedGapCount} 组`}</span>
+            {missingConditions.length ? <p>实验待补：{missingConditions.join("、")}。在实验计划中查看补齐方法。</p> : null}
+            {identityWarnings.map(warning => <p key={warning}>{warning}</p>)}
           </div>
         ) : null}
       </section>
@@ -231,19 +242,30 @@ export function GapBoardView({
                 </span>
               </div>
               <div className="gap-classification-row">
-                <div className={`gap-kind ${gap.kind}`}>{formatGapKind(gap.kind)}</div>
+                {gap.kind === "true_gap" && gap.support_status !== "corroborated"
+                  ? <div className="gap-kind">候选缺口</div>
+                  : <div className={`gap-kind ${gap.kind}`}>{formatGapKind(gap.kind)}</div>}
                 <span className={`confidence ${gap.confidence ?? "low"}`}>
                   {formatGapSupportStatus(gap.support_status)} · {formatConfidence(gap.confidence)}
                 </span>
-                <span className="gap-consistency-score">
-                  一致性 {Math.round((gap.consistency_score ?? 0) * 100)}%
-                </span>
+                <span className="gap-consistency-score">{independentCount(gap.independent_work_count) === undefined
+                  ? "独立作品数待核对" : `独立作品 ${gap.independent_work_count}`}</span>
+                {typeof gap.consistency_score === "number" && (gap.independent_work_count ?? 0) >= 2 ? (
+                  <span className="gap-consistency-score">一致性 {Math.round(gap.consistency_score * 100)}%</span>
+                ) : null}
               </div>
               <dl>
                 <div>
                   <dt>证据结论</dt>
-                  <dd>{gap.evidence}</dd>
+                  <dd>{gap.independent_work_count == null && gap.support_status === "insufficient"
+                    ? "原始证据保留在历史记录中，尚未确认是否来自独立作品。" : gap.evidence}</dd>
                 </div>
+                {gap.identity_warnings?.length ? (
+                  <div>
+                    <dt>作品身份说明</dt>
+                    <dd>{gap.identity_warnings.join("；")}</dd>
+                  </div>
+                ) : null}
                 <div>
                   <dt>现有不足</dt>
                   <dd>{gap.weakness}</dd>
@@ -261,12 +283,19 @@ export function GapBoardView({
                 <details className="gap-evidence-details">
                   <summary>查看原文证据锚点（{gap.evidence_refs.length}）</summary>
                   <div>
-                    {gap.evidence_refs.map((reference) => (
-                      <article key={`${gap.id}-${reference.paper_id}-${reference.snippet_id}`}>
+                    {gap.evidence_refs.map((reference, index) => (
+                      <article key={`${gap.id}-${reference.paper_id}-${reference.snippet_id}-${index}`}>
                         <strong>{reference.paper_title || reference.paper_id}</strong>
+                        <small>作品：{reference.work_id || "待核对"} · 记录：{reference.paper_id}</small>
+                        {reference.conflict === "true" ? <small>此证据存在冲突</small> : null}
+                        {reference.identity_warning ? <small>{reference.identity_warning}</small> : null}
+                        {reference.aliases ? <small>作品别名：{reference.aliases}</small> : null}
                         <small>
                           {[
+                            reference.paper_source,
+                            reference.version,
                             reference.source,
+                            reference.snippet_id,
                             reference.section,
                             reference.page ? `p.${reference.page}` : "",
                             reference.evidence_level,

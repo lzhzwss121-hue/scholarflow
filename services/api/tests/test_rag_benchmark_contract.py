@@ -358,7 +358,8 @@ class RagBenchmarkContractTest(unittest.TestCase):
                         )
                     )
 
-    def test_preprint_and_formal_records_merge_by_persistent_identity(self) -> None:
+    def test_preprint_and_formal_sources_share_one_work_without_overwriting_the_records(self) -> None:
+        from scholarflow_api.gap_identity import resolve_gap_works
         from scholarflow_api.literature import PaperCandidate, rank_and_deduplicate
 
         common = {
@@ -389,15 +390,20 @@ class RagBenchmarkContractTest(unittest.TestCase):
             **common,
         )
 
-        merged = rank_and_deduplicate(
+        records = rank_and_deduplicate(
             [preprint, formal],
             "object hallucination HalluGuard POPE",
         )
 
-        self.assertEqual(len(merged), 1)
-        self.assertEqual(merged[0].arxiv_id, "2607.12345")
-        self.assertEqual(merged[0].doi, "10.1000/halluguard")
-        self.assertEqual(merged[0].openalex_id, "W123456789")
+        self.assertEqual(len(records), 2)
+        works = resolve_gap_works([{**p.to_dict(), "id": p.source} for p in records])
+        self.assertEqual(works["arxiv"], works["openalex"])
+        self.assertEqual(works["arxiv"].work_id, "doi:10.1000/halluguard")
+        self.assertEqual(set(works["arxiv"].aliases), {
+            "arxiv:2607.12345", "doi:10.1000/halluguard", "openalex:W123456789",
+        })
+        self.assertFalse(formal.pdf_url)
+        self.assertFalse(preprint.doi)
 
 
 if __name__ == "__main__":

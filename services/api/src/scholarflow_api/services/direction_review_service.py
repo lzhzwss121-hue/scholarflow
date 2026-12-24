@@ -8,7 +8,7 @@ from scholarflow_api.api_helpers import (
     ensure_project_exists,
     fetch_paper_dict,
     fetch_project_dict,
-    fetch_read_paper_titles,
+    fetch_read_paper_records,
     insert_artifact_row,
     insert_paper_candidates,
 )
@@ -73,7 +73,7 @@ def execute_project_direction_review(
     with get_connection() as connection:
         project = fetch_project_dict(connection, project_id)
         session_id = ensure_active_session(connection, project, now)
-        previous_titles = fetch_read_paper_titles(connection, project_id) if payload.round > 1 else []
+        previous_records = fetch_read_paper_records(connection, project_id) if payload.round > 1 else []
         insert_tool_event(
             connection,
             session_id,
@@ -88,7 +88,7 @@ def execute_project_direction_review(
     scope, candidate_pool, candidates, errors, relevance_coverage = retrieve_direction_candidate_pool(
         payload.direction,
         payload.round,
-        previous_titles,
+        previous_records,
     )
     report(
         "reading",
@@ -123,7 +123,7 @@ def execute_project_direction_review(
         scope,
         baseline_map,
         readings,
-        previous_read_count=len(previous_titles),
+        previous_read_count=len(previous_records),
         errors=errors,
         relevance_coverage=relevance_coverage,
     )
@@ -159,7 +159,7 @@ def execute_project_direction_review(
             card_artifact = insert_artifact_row(
                 connection=connection,
                 project_id=project_id,
-                title=f"direction_round_{payload.round}_paper_card_{paper_slug(reading.card.paper_title)}.md",
+                title=f"direction_round_{payload.round}_paper_card_{paper_slug(reading.card.paper_title)}_{reading.paper['id']}.md",
                 kind="markdown",
                 content_markdown=render_card_markdown(reading.card, reading.paper, reading.full_text),
                 content_json=json.dumps(reading.to_dict(), ensure_ascii=False, indent=2),

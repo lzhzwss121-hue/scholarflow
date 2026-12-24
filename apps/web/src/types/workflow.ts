@@ -5,6 +5,7 @@ import type {
   ApiArtifactSummary,
   ApiDirectionReviewResponse,
   ApiDirectionReviewRunStatusResponse,
+  ApiExecutionConditions,
   ApiPaperCard,
   ApiProject,
   ApiRagAnswerResponse,
@@ -105,7 +106,7 @@ export type WorkflowActions = {
   onCancelAgentRun: () => void;
   onCreateDirectionReview: () => void;
   onCreateProject: () => void;
-  onCreateResearchDecision: () => void;
+  onCreateResearchDecision: (conditions?: ApiExecutionConditions) => Promise<boolean>;
   onDecisionGoalChange: (goal: string) => void;
   onDirectionInputChange: (direction: string) => void;
   onDirectionRoundChange: (round: number) => void;

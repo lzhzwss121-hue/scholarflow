@@ -1,0 +1,725 @@
+{
+  "fixture": "synthetic, no live probe",
+  "gaps": {
+    "single": {
+      "kind": "engineering_gap",
+      "support_status": "single_source",
+      "consistency_score": 0,
+      "independent_work_count": 1,
+      "work_ids": [
+        "doi:10.1234/same"
+      ],
+      "conflict_detected": false,
+      "evidence_refs": [
+        {
+          "work_id": "doi:10.1234/same",
+          "aliases": "doi:10.1234/same",
+          "version": "",
+          "artifact_id": "",
+          "paper_source": "arxiv",
+          "identity_status": "verified",
+          "identity_warning": "",
+          "conflict": "false",
+          "paper_id": "paper_6dceccc68c018a73",
+          "paper_title": "One study",
+          "snippet_id": "signal-limitation-limitations-p11",
+          "source": "pdf.full_text",
+          "section": "limitations",
+          "page": "11",
+          "text": "Our evaluation is limited to single-object scenes.",
+          "evidence_level": "full_text"
+        }
+      ]
+    },
+    "same": {
+      "kind": "engineering_gap",
+      "support_status": "single_source",
+      "consistency_score": 0,
+      "independent_work_count": 1,
+      "work_ids": [
+        "doi:10.1234/same"
+      ],
+      "conflict_detected": false,
+      "evidence_refs": [
+        {
+          "work_id": "doi:10.1234/same",
+          "aliases": "doi:10.1234/same",
+          "version": "",
+          "artifact_id": "",
+          "paper_source": "arxiv",
+          "identity_status": "verified",
+          "identity_warning": "",
+          "conflict": "false",
+          "paper_id": "paper_6dceccc68c018a73",
+          "paper_title": "One study",
+          "snippet_id": "signal-limitation-limitations-p11",
+          "source": "pdf.full_text",
+          "section": "limitations",
+          "page": "11",
+          "text": "Our evaluation is limited to single-object scenes.",
+          "evidence_level": "full_text"
+        },
+        {
+          "work_id": "doi:10.1234/same",
+          "aliases": "doi:10.1234/same",
+          "version": "",
+          "artifact_id": "",
+          "paper_source": "openalex",
+          "identity_status": "verified",
+          "identity_warning": "",
+          "conflict": "false",
+          "paper_id": "paper_701748865755ac91",
+          "paper_title": "One study",
+          "snippet_id": "signal-limitation-limitations-p11",
+          "source": "pdf.full_text",
+          "section": "limitations",
+          "page": "11",
+          "text": "Our evaluation is limited to single-object scenes.",
+          "evidence_level": "full_text"
+        }
+      ]
+    },
+    "two": {
+      "kind": "true_gap",
+      "support_status": "corroborated",
+      "consistency_score": 1,
+      "independent_work_count": 2,
+      "work_ids": [
+        "doi:10.1234/same",
+        "doi:10.1234/other"
+      ],
+      "conflict_detected": false,
+      "evidence_refs": [
+        {
+          "work_id": "doi:10.1234/same",
+          "aliases": "doi:10.1234/same",
+          "version": "",
+          "artifact_id": "",
+          "paper_source": "arxiv",
+          "identity_status": "verified",
+          "identity_warning": "",
+          "conflict": "false",
+          "paper_id": "paper_6dceccc68c018a73",
+          "paper_title": "One study",
+          "snippet_id": "signal-limitation-limitations-p11",
+          "source": "pdf.full_text",
+          "section": "limitations",
+          "page": "11",
+          "text": "Our evaluation is limited to single-object scenes.",
+          "evidence_level": "full_text"
+        },
+        {
+          "work_id": "doi:10.1234/other",
+          "aliases": "doi:10.1234/other",
+          "version": "",
+          "artifact_id": "",
+          "paper_source": "openalex",
+          "identity_status": "verified",
+          "identity_warning": "",
+          "conflict": "false",
+          "paper_id": "paper_3eae4778a63029e6",
+          "paper_title": "Second study",
+          "snippet_id": "signal-limitation-limitations-p11",
+          "source": "pdf.full_text",
+          "section": "limitations",
+          "page": "11",
+          "text": "Our evaluation is limited to single-object scenes.",
+          "evidence_level": "full_text"
+        }
+      ]
+    },
+    "conflict": {
+      "kind": "engineering_gap",
+      "support_status": "conflicted",
+      "consistency_score": 0,
+      "independent_work_count": 1,
+      "work_ids": [
+        "doi:10.1234/same"
+      ],
+      "conflict_detected": true,
+      "evidence_refs": [
+        {
+          "work_id": "doi:10.1234/same",
+          "aliases": "doi:10.1234/same",
+          "version": "",
+          "artifact_id": "",
+          "paper_source": "arxiv",
+          "identity_status": "verified",
+          "identity_warning": "",
+          "conflict": "false",
+          "paper_id": "paper_6dceccc68c018a73",
+          "paper_title": "One study",
+          "snippet_id": "signal-limitation-limitations-p11",
+          "source": "pdf.full_text",
+          "section": "limitations",
+          "page": "11",
+          "text": "Our evaluation is limited to single-object scenes.",
+          "evidence_level": "full_text"
+        },
+        {
+          "work_id": "doi:10.1234/same",
+          "aliases": "doi:10.1234/same",
+          "version": "",
+          "artifact_id": "",
+          "paper_source": "openalex",
+          "identity_status": "verified",
+          "identity_warning": "",
+          "conflict": "true",
+          "paper_id": "paper_701748865755ac91",
+          "paper_title": "One study",
+          "snippet_id": "signal-limitation-limitations-p11",
+          "source": "pdf.full_text",
+          "section": "limitations",
+          "page": "11",
+          "text": "Our evaluation is no longer limited to single-object scenes.",
+          "evidence_level": "full_text"
+        }
+      ]
+    }
+  },
+  "paper_protocol": "Provider: ExampleProvider\nModel version: LLaVA-1.5\nAPI access: not available\nSample size: unknown\nSeed: 0\nProtocol: python evaluate.py --config flb.yaml\nCompute: 1x A100 40GB\nResource budget: 8 GPU-hours\nSuccess threshold: accuracy >= 82%\nStop threshold: stop after 8 GPU-hours",
+  "plans": {
+    "author_only": {
+      "status": "partial",
+      "conditions": {},
+      "details": {
+        "anchor": {
+          "status": "ready",
+          "value": "Method Alpha",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "dataset": {
+          "status": "ready",
+          "value": "POPE",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "baseline": {
+          "status": "ready",
+          "value": "LLaVA-1.5",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "metric": {
+          "status": "ready",
+          "value": "accuracy",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "code_or_api": {
+          "status": "unknown",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.access_evidence",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "选择代码或 API；记录实际核验结果及可追溯的版本、日期或记录号，API 还需指定服务商。不要填写密钥。",
+          "paper_value": "not available",
+          "paper_source": "sections_json:legacy:3",
+          "paper_status": "unavailable",
+          "paper_unit": ""
+        },
+        "model_version": {
+          "status": "unknown",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.model_version",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "指定固定模型版本或修订号，例如 LLaVA-1.5。",
+          "paper_value": "LLaVA-1.5",
+          "paper_source": "sections_json:legacy:2",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "sample_size": {
+          "status": "unknown",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.sample_size",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "填写本次运行的正整数样本量。",
+          "paper_value": "unknown",
+          "paper_source": "sections_json:legacy:4",
+          "paper_status": "unknown",
+          "paper_unit": ""
+        },
+        "seed": {
+          "status": "unknown",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.seed",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "填写非负整数随机种子，0 有效。",
+          "paper_value": "0",
+          "paper_source": "sections_json:legacy:5",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "run_protocol": {
+          "status": "unknown",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.run_protocol",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "给出可复查的运行命令或冻结协议，勿包含凭据。",
+          "paper_value": "python evaluate.py --config flb.yaml",
+          "paper_source": "sections_json:legacy:6",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "compute": {
+          "status": "unknown",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.compute",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "确认具体设备型号、内存或可用请求配额。",
+          "paper_value": "1x A100 40GB",
+          "paper_source": "sections_json:legacy:7",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "resource_budget": {
+          "status": "unknown",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.resource_budget",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "给出正数资源上限及单位，如 8 GPU-hours、1000 requests。",
+          "paper_value": "8 GPU-hours",
+          "paper_source": "sections_json:legacy:8",
+          "paper_status": "reported",
+          "paper_unit": "GPU-hours"
+        },
+        "annotation": {
+          "status": "not_required",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.annotation_protocol",
+          "subject": "project",
+          "reason": "未发现本次实验需要新增人工标注的要求。",
+          "remedy": "",
+          "paper_value": "",
+          "paper_source": "",
+          "paper_status": "unknown",
+          "paper_unit": ""
+        },
+        "success_threshold": {
+          "status": "unknown",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.success_threshold",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "明确指标、方向和数值，如 accuracy >= 85%。",
+          "paper_value": "accuracy >= 82%",
+          "paper_source": "sections_json:legacy:9",
+          "paper_status": "reported",
+          "paper_unit": "%"
+        },
+        "stopping_threshold": {
+          "status": "unknown",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.stopping_threshold",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "明确停止条件及数量或指标边界，如 stop after 8 GPU-hours。",
+          "paper_value": "stop after 8 GPU-hours",
+          "paper_source": "sections_json:legacy:10",
+          "paper_status": "reported",
+          "paper_unit": "GPU-hours"
+        }
+      }
+    },
+    "denied_unknown": {
+      "status": "partial",
+      "conditions": {
+        "anchor_paper_id": "paper_alpha",
+        "access_type": "code",
+        "access_status": "unavailable",
+        "access_evidence": "",
+        "model_version": "LLaVA-1.5",
+        "sample_size": "unknown",
+        "seed": "0",
+        "run_protocol": "python evaluate.py --config flb.yaml",
+        "compute": "1x A100 40GB",
+        "resource_budget": "8 GPU-hours",
+        "success_threshold": "accuracy >= 85%",
+        "stopping_threshold": "stop after 8 GPU-hours"
+      },
+      "details": {
+        "anchor": {
+          "status": "ready",
+          "value": "Method Alpha",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "dataset": {
+          "status": "ready",
+          "value": "POPE",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "baseline": {
+          "status": "ready",
+          "value": "LLaVA-1.5",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "metric": {
+          "status": "ready",
+          "value": "accuracy",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "code_or_api": {
+          "status": "unavailable",
+          "value": "code / unavailable",
+          "unit": "",
+          "source": "execution_conditions.access_evidence",
+          "subject": "project",
+          "reason": "项目记录明确不可用或已失效。",
+          "remedy": "选择代码或 API；记录实际核验结果及可追溯的版本、日期或记录号，API 还需指定服务商。不要填写密钥。",
+          "paper_value": "not available",
+          "paper_source": "sections_json:legacy:3",
+          "paper_status": "unavailable",
+          "paper_unit": ""
+        },
+        "model_version": {
+          "status": "ready",
+          "value": "LLaVA-1.5",
+          "unit": "",
+          "source": "execution_conditions.model_version",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "LLaVA-1.5",
+          "paper_source": "sections_json:legacy:2",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "sample_size": {
+          "status": "unknown",
+          "value": "unknown",
+          "unit": "",
+          "source": "execution_conditions.sample_size",
+          "subject": "project",
+          "reason": "项目条件缺失、未知或仍是占位值。",
+          "remedy": "填写本次运行的正整数样本量。",
+          "paper_value": "unknown",
+          "paper_source": "sections_json:legacy:4",
+          "paper_status": "unknown",
+          "paper_unit": ""
+        },
+        "seed": {
+          "status": "ready",
+          "value": "0",
+          "unit": "",
+          "source": "execution_conditions.seed",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "0",
+          "paper_source": "sections_json:legacy:5",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "run_protocol": {
+          "status": "ready",
+          "value": "python evaluate.py --config flb.yaml",
+          "unit": "",
+          "source": "execution_conditions.run_protocol",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "python evaluate.py --config flb.yaml",
+          "paper_source": "sections_json:legacy:6",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "compute": {
+          "status": "ready",
+          "value": "1x A100 40GB",
+          "unit": "",
+          "source": "execution_conditions.compute",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "1x A100 40GB",
+          "paper_source": "sections_json:legacy:7",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "resource_budget": {
+          "status": "ready",
+          "value": "8 GPU-hours",
+          "unit": "GPU-hours",
+          "source": "execution_conditions.resource_budget",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "8 GPU-hours",
+          "paper_source": "sections_json:legacy:8",
+          "paper_status": "reported",
+          "paper_unit": "GPU-hours"
+        },
+        "annotation": {
+          "status": "not_required",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.annotation_protocol",
+          "subject": "project",
+          "reason": "未发现本次实验需要新增人工标注的要求。",
+          "remedy": "",
+          "paper_value": "",
+          "paper_source": "",
+          "paper_status": "unknown",
+          "paper_unit": ""
+        },
+        "success_threshold": {
+          "status": "ready",
+          "value": "accuracy >= 85%",
+          "unit": "%",
+          "source": "execution_conditions.success_threshold",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "accuracy >= 82%",
+          "paper_source": "sections_json:legacy:9",
+          "paper_status": "reported",
+          "paper_unit": "%"
+        },
+        "stopping_threshold": {
+          "status": "ready",
+          "value": "stop after 8 GPU-hours",
+          "unit": "GPU-hours",
+          "source": "execution_conditions.stopping_threshold",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "stop after 8 GPU-hours",
+          "paper_source": "sections_json:legacy:10",
+          "paper_status": "reported",
+          "paper_unit": "GPU-hours"
+        }
+      }
+    },
+    "complete": {
+      "status": "ready",
+      "conditions": {
+        "anchor_paper_id": "paper_alpha",
+        "access_type": "code",
+        "access_status": "verified",
+        "access_evidence": "local smoke test passed: revision 8f3a2d1",
+        "model_version": "LLaVA-1.5",
+        "sample_size": "500",
+        "seed": "0",
+        "run_protocol": "python evaluate.py --config flb.yaml",
+        "compute": "1x A100 40GB",
+        "resource_budget": "8 GPU-hours",
+        "success_threshold": "accuracy >= 85%",
+        "stopping_threshold": "stop after 8 GPU-hours"
+      },
+      "details": {
+        "anchor": {
+          "status": "ready",
+          "value": "Method Alpha",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "dataset": {
+          "status": "ready",
+          "value": "POPE",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "baseline": {
+          "status": "ready",
+          "value": "LLaVA-1.5",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "metric": {
+          "status": "ready",
+          "value": "accuracy",
+          "unit": "",
+          "source": "pdf.full_text:paper_alpha",
+          "subject": "paper",
+          "reason": "已通过全文锚点校验。",
+          "remedy": ""
+        },
+        "code_or_api": {
+          "status": "ready",
+          "value": "code / verified / local smoke test passed: revision 8f3a2d1",
+          "unit": "",
+          "source": "execution_conditions.access_evidence",
+          "subject": "project",
+          "reason": "本项目已记录核验依据（未联网复核）。",
+          "remedy": "",
+          "paper_value": "not available",
+          "paper_source": "sections_json:legacy:3",
+          "paper_status": "unavailable",
+          "paper_unit": ""
+        },
+        "model_version": {
+          "status": "ready",
+          "value": "LLaVA-1.5",
+          "unit": "",
+          "source": "execution_conditions.model_version",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "LLaVA-1.5",
+          "paper_source": "sections_json:legacy:2",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "sample_size": {
+          "status": "ready",
+          "value": "500",
+          "unit": "samples",
+          "source": "execution_conditions.sample_size",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "unknown",
+          "paper_source": "sections_json:legacy:4",
+          "paper_status": "unknown",
+          "paper_unit": ""
+        },
+        "seed": {
+          "status": "ready",
+          "value": "0",
+          "unit": "",
+          "source": "execution_conditions.seed",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "0",
+          "paper_source": "sections_json:legacy:5",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "run_protocol": {
+          "status": "ready",
+          "value": "python evaluate.py --config flb.yaml",
+          "unit": "",
+          "source": "execution_conditions.run_protocol",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "python evaluate.py --config flb.yaml",
+          "paper_source": "sections_json:legacy:6",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "compute": {
+          "status": "ready",
+          "value": "1x A100 40GB",
+          "unit": "",
+          "source": "execution_conditions.compute",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "1x A100 40GB",
+          "paper_source": "sections_json:legacy:7",
+          "paper_status": "reported",
+          "paper_unit": ""
+        },
+        "resource_budget": {
+          "status": "ready",
+          "value": "8 GPU-hours",
+          "unit": "GPU-hours",
+          "source": "execution_conditions.resource_budget",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "8 GPU-hours",
+          "paper_source": "sections_json:legacy:8",
+          "paper_status": "reported",
+          "paper_unit": "GPU-hours"
+        },
+        "annotation": {
+          "status": "not_required",
+          "value": "",
+          "unit": "",
+          "source": "execution_conditions.annotation_protocol",
+          "subject": "project",
+          "reason": "未发现本次实验需要新增人工标注的要求。",
+          "remedy": "",
+          "paper_value": "",
+          "paper_source": "",
+          "paper_status": "unknown",
+          "paper_unit": ""
+        },
+        "success_threshold": {
+          "status": "ready",
+          "value": "accuracy >= 85%",
+          "unit": "%",
+          "source": "execution_conditions.success_threshold",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "accuracy >= 82%",
+          "paper_source": "sections_json:legacy:9",
+          "paper_status": "reported",
+          "paper_unit": "%"
+        },
+        "stopping_threshold": {
+          "status": "ready",
+          "value": "stop after 8 GPU-hours",
+          "unit": "GPU-hours",
+          "source": "execution_conditions.stopping_threshold",
+          "subject": "project",
+          "reason": "本项目已明确该执行参数。",
+          "remedy": "",
+          "paper_value": "stop after 8 GPU-hours",
+          "paper_source": "sections_json:legacy:10",
+          "paper_status": "reported",
+          "paper_unit": "GPU-hours"
+        }
+      }
+    }
+  }
+}

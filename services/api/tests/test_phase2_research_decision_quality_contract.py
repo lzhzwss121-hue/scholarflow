@@ -160,6 +160,7 @@ class Phase2ResearchDecisionQualityContractTest(unittest.TestCase):
         corroborated = [
             {
                 "paper_id": "paper_a",
+                "doi": "10.1234/a",
                 "title": "Single Object Evaluation A",
                 "snippet_id": "a",
                 "source": "pdf.full_text",
@@ -172,6 +173,7 @@ class Phase2ResearchDecisionQualityContractTest(unittest.TestCase):
             },
             {
                 "paper_id": "paper_b",
+                "doi": "10.1234/b",
                 "title": "Single Object Evaluation B",
                 "snippet_id": "b",
                 "source": "pdf.full_text",

@@ -6,6 +6,7 @@ import type {
   ApiProject,
 } from "@scholarflow/schemas";
 import { toPlanStatus } from "../lib/artifactHydration";
+import { executionLabel, independentCount } from "../lib/decisionState";
 import type { ApiStatus } from "../types/workflow";
 import {
   StatusIcon,
@@ -186,6 +187,7 @@ export function AgentRunPanel({
 }
 
 function AgentOutcome({ status }: { status: ApiAgentRunStatusResponse }) {
+  const decisionMetrics = status.steps.find(step => step.tool === "research_decision")?.metrics ?? {};
   const report = status.report_status === "final" && status.artifact
     ? status.artifact.title
     : status.report_status === "draft" ? "草稿，尚未定稿"
@@ -199,7 +201,7 @@ function AgentOutcome({ status }: { status: ApiAgentRunStatusResponse }) {
   return (
     <div className="agent-outcome">
       <span data-testid="agent-evidence">研究证据：{field("evidence_status")}</span>
-      <span data-testid="agent-experiment">实验就绪：{field("experiment_status")}</span>
+      <span data-testid="agent-experiment">实验就绪：{experimentLabel(field("experiment_status"), decisionMetrics)}</span>
       <span data-testid="agent-report">最终报告：{report}</span>
       {status.artifact_refs?.length ? (
         <details data-testid="agent-intermediate">
@@ -211,6 +213,12 @@ function AgentOutcome({ status }: { status: ApiAgentRunStatusResponse }) {
       ) : null}
     </div>
   );
+}
+
+function experimentLabel(status: string, metrics: Record<string, unknown>) {
+  const missing = metrics.missing_execution_fields;
+  if (status === "ready" && (!Array.isArray(missing) || missing.length > 0)) return "待核对";
+  return status;
 }
 
 function formatAgentStepMetrics(step: ApiAgentPlanStep, run: ApiAgentRunStatusResponse | null): string {
@@ -225,7 +233,7 @@ function formatAgentStepMetrics(step: ApiAgentPlanStep, run: ApiAgentRunStatusRe
     fragments.push(metrics.review_status);
   }
   if (typeof metrics.experiment_status === "string") {
-    fragments.push(`实验 ${metrics.experiment_status}`);
+    fragments.push(`实验 ${experimentLabel(metrics.experiment_status, metrics)}`);
   }
   if (typeof metrics.warning_count_unique === "number" && metrics.warning_count_unique > 0) {
     const rawCount =
@@ -251,8 +259,17 @@ function formatAgentStepMetrics(step: ApiAgentPlanStep, run: ApiAgentRunStatusRe
   if (typeof metrics.off_topic_count === "number" && metrics.off_topic_count > 0) {
     fragments.push(`过滤离题 ${metrics.off_topic_count} 篇`);
   }
-  if (typeof metrics.gap_evidence_paper_count === "number") {
-    fragments.push(`gap 证据 ${metrics.gap_evidence_paper_count} 篇`);
+  const works = independentCount(metrics.independent_work_count);
+  const conflicts = independentCount(metrics.conflicted_gap_group_count);
+  if (works !== undefined) {
+    fragments.push(`独立作品 ${works}`);
+  } else if (typeof metrics.gap_evidence_paper_count === "number") {
+    fragments.push(`证据记录 ${metrics.gap_evidence_paper_count} 条，独立作品数待核对`);
+  }
+  if (conflicts !== undefined) fragments.push(`冲突证据 ${conflicts} 组`);
+  if (Array.isArray(metrics.missing_execution_fields) && metrics.missing_execution_fields.length) {
+    const names = metrics.missing_execution_fields.map(executionLabel);
+    fragments.push(`待补：${names.join("、")}`);
   }
   return fragments.length ? ` · ${fragments.join(" · ")}` : "";
 }

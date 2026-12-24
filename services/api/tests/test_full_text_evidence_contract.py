@@ -547,6 +547,13 @@ LEGOMem to open-ended environments and tool ecosystems.
         self.assertEqual(len(arxiv_papers), 1)
         self.assertEqual(arxiv_papers[0].url, "https://arxiv.org/abs/2601.00003")
         self.assertEqual(arxiv_papers[0].pdf_url, "https://arxiv.org/pdf/2601.00003")
+        versioned = arxiv_atom.replace(
+            "<entry>", "<entry><id>https://arxiv.org/abs/2601.00003v2</id><arxiv:doi>10.1234/ABC</arxiv:doi>",
+        )
+        with patch.object(literature, "request_text", return_value=versioned):
+            linked = literature.search_arxiv("grounded evidence VQA", max_results=1)[0]
+        self.assertEqual((linked.arxiv_id, linked.doi), ("2601.00003v2", "10.1234/abc"))
+        self.assertEqual(literature.extract_arxiv_identifier("https://notarxiv.org/abs/2601.00003"), "")
 
         openalex_payload = {
             "results": [
@@ -596,8 +603,8 @@ LEGOMem to open-ended environments and tool ecosystems.
             ),
             literature.PaperCandidate(
                 **common,
-                source="openalex",
-                url="https://openalex.org/W123",
+                source="arxiv",
+                url="https://arxiv.org/abs/2601.00003",
                 pdf_url="https://repository.example/paper.pdf",
             ),
         ]
@@ -609,6 +616,17 @@ LEGOMem to open-ended environments and tool ecosystems.
 
         self.assertEqual(len(ranked.papers), 1)
         self.assertEqual(ranked.papers[0].pdf_url, "https://repository.example/paper.pdf")
+
+        # A matching title in a different index is not a verified duplicate.
+        # Neither record may inherit the other work's unverified PDF.
+        separate = literature.rank_and_deduplicate_result([
+            literature.PaperCandidate(**common, source="arxiv", url="https://arxiv.org/abs/2601.00003"),
+            literature.PaperCandidate(**common, source="openalex", url="https://openalex.org/W123",
+                                      pdf_url="https://repository.example/paper.pdf"),
+        ], "visual question answering evidence faithfulness hallucination")
+        self.assertEqual({p.source: p.pdf_url for p in separate.papers}, {
+            "arxiv": "", "openalex": "https://repository.example/paper.pdf",
+        })
 
     def test_successful_open_pdf_resolution_records_provenance_without_embedding_text(self) -> None:
         pdf_url = "https://arxiv.org/pdf/2601.00003.pdf"

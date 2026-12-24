@@ -1,6 +1,7 @@
 from fastapi import APIRouter
 
 from scholarflow_api.schemas import (
+    ExecutionConditions,
     ResearchDecisionRequest,
     ResearchDecisionResponse,
     ResearchMemoryQueryRequest,
@@ -10,6 +11,15 @@ from scholarflow_api.services import research_decision_service
 
 
 router = APIRouter()
+
+
+@router.get(
+    "/projects/{project_id}/execution-conditions",
+    response_model=ExecutionConditions,
+    response_model_exclude_defaults=True,
+)
+def get_project_execution_conditions(project_id: str) -> ExecutionConditions:
+    return research_decision_service.get_project_execution_conditions(project_id)
 
 
 @router.post(

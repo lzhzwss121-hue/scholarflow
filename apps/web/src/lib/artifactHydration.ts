@@ -23,6 +23,7 @@ import type {
   ApiToolEvent,
 } from "@scholarflow/schemas";
 import { getArtifact } from "../apiClient";
+import { normalizeResearchDecision } from "./decisionState";
 import type { PaperRow, PlanStep, PlanStatus, TimelineEvent, ViewId } from "../mockData";
 
 export type HydratedWorkflowState = {
@@ -994,10 +995,10 @@ function hydrateResearchDecision(items: ApiArtifact[]): ApiResearchDecisionRespo
     const title = item.title.toLowerCase();
     return title.includes("gap_board") || title.includes("idea_validation") || title.includes("experiment_plan");
   });
-  return {
+  return normalizeResearchDecision({
     ...(artifact.payload as Omit<ApiResearchDecisionResponse, "artifacts">),
     artifacts: relatedArtifacts,
-  };
+  });
 }
 
 function hydratePaperCard(items: ApiArtifact[]): ApiPaperCard | null {

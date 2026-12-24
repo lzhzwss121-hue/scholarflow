@@ -70,6 +70,7 @@ from scholarflow_api.services.plan_revision_service import (
     deterministic_revision_candidate,
     remaining_plan_steps,
 )
+from scholarflow_api.services.workflow_response import experiment_step_status, gap_evidence_summary
 
 
 TERMINAL_AGENT_RUN_STATUSES = {
@@ -148,10 +149,6 @@ def memory_step_status(hit_count: int, warnings: list[str]) -> str:
     if hit_count <= 0:
         return "partial" if warnings else "blocked"
     return "partial" if warnings else "complete"
-
-
-def experiment_step_status(status: str) -> str:
-    return {"ready": "complete", "partial": "partial"}.get(status, "blocked")
 
 
 def unique_strings(values: list[str]) -> list[str]:
@@ -241,13 +238,16 @@ def agent_run_summary(
             )
         if decision_output.get("experiment_status") == "blocked":
             warnings.append(
-                "Experiment Plan blocked: missing reproducible anchor."
+                "Experiment Plan blocked: missing reproducible anchor or unmet hard constraint."
             )
         elif decision_output.get("experiment_status") == "partial":
             warnings.append(
                 "Experiment Plan partial: research anchors exist "
                 "but execution conditions remain unknown."
             )
+        missing = decision_output.get("missing_execution_fields")
+        if missing:
+            warnings.append("Experiment Plan 缺项：" + "、".join(missing))
         for warning in decision_output.get("warnings", []) or []:
             warnings.append(f"Research Decision warning: {warning}")
 
@@ -445,8 +445,7 @@ def agent_workflow_steps(
                 ),
                 label="Gap Board",
                 summary=(
-                    f"{decision_status}: gap evidence="
-                    f"{evidence_quality.get('gap_evidence_paper_count', 0)}"
+                    f"{decision_status}: {gap_evidence_summary(evidence_quality)}"
                 ),
                 warnings=warnings,
                 updated_at=updated_at,
@@ -456,13 +455,14 @@ def agent_workflow_steps(
         experiment_status = str(
             decision_output.get("experiment_status") or "blocked"
         )
+        missing = decision_output.get("missing_execution_fields") or []
         steps.append(
             workflow_step_state(
                 step_id="experiment-planner",
                 status=experiment_step_status(experiment_status),
                 label="Experiment Plan",
                 summary=(
-                    "缺少可复现实验 anchor。"
+                    "缺少满足目标硬约束的全文实验锚点。"
                     if experiment_status == "blocked"
                     else (
                         "实验 anchor："
@@ -470,7 +470,7 @@ def agent_workflow_steps(
                     )
                 ),
                 warnings=(
-                    warnings
+                    warnings + (["项目缺项：" + "、".join(missing)] if missing else [])
                     if experiment_status in {"blocked", "partial"}
                     else []
                 ),
@@ -603,6 +603,10 @@ def persist_agent_run_progress(
         outputs["research_decision"].get("experiment_status") or "unknown"
         if "research_decision" in outputs else "not_run"
     )
+    decision = outputs.get("research_decision") or {}
+    for key in ("independent_work_count", "conflicted_gap_group_count", "missing_execution_fields"):
+        if key in decision:
+            summary_metrics[key] = decision[key]
     plan["status"] = status
     plan["result_artifact_id"] = result_artifact_id
     plan["summary_metrics"] = summary_metrics
@@ -680,6 +684,24 @@ def agent_status_response_from_run(
         if isinstance(plan.get("workflow_steps"), list)
         else []
     )
+    # Resolve the saved snapshot first. Downgrade only the API projection,
+    # never rewrite the historical plan, report, or its binding.
+    metrics = plan.get("summary_metrics") if isinstance(plan.get("summary_metrics"), dict) else {}
+    recorded = plan.get("tool_outputs")
+    decision = recorded.get("research_decision") if isinstance(recorded, dict) else None
+    restored = _restored_decision(decision) if isinstance(decision, dict) else {}
+    if restored and restored != decision:
+        for item in (metrics, metrics.get("research_decision_metrics"),
+                     *(step.get("metrics") for step in steps
+                       if isinstance(step, dict) and step.get("tool") == "research_decision")):
+            if isinstance(item, dict):
+                for key in ("experiment_status", "decision_status"):
+                    if key in item and key in restored:
+                        item[key] = restored[key]
+        for step in workflow_steps_payload:
+            if (isinstance(step, dict) and step.get("step_id") in {"gap-board", "experiment-planner"}
+                    and step.get("status") in {"complete", "ready"}):
+                step.update(status="partial", summary=restored["warnings"][-1])
     papers_payload = (
         plan.get("papers")
         if isinstance(plan.get("papers"), list)
@@ -706,11 +728,7 @@ def agent_status_response_from_run(
             for step in steps
             if isinstance(step, dict)
         ],
-        summary_metrics=(
-            plan.get("summary_metrics")
-            if isinstance(plan.get("summary_metrics"), dict)
-            else {}
-        ),
+        summary_metrics=metrics,
         warnings=[
             str(warning)
             for warning in plan.get("warnings", []) or []
@@ -955,6 +973,26 @@ def restore_bounded_checkpoint(
             plan[key] = checkpoint_plan[key]
 
 
+def _restored_decision(value: dict) -> dict:
+    """Do not reinterpret an old paper configuration as verified project access."""
+    decision = dict(value)
+    missing = decision.get("missing_execution_fields")
+    works = decision.get("independent_work_count")
+    if decision.get("experiment_status") == "ready" and missing != []:
+        decision["experiment_status"] = "partial"
+    if decision.get("decision_status") == "complete" and (
+        type(works) is not int or works < 2 or decision.get("experiment_status") != "ready"
+        or decision.get("conflicted_gap_group_count") != 0
+    ):
+        decision["decision_status"] = "partial"
+    if value != decision:
+        decision["warnings"] = [
+            *(value.get("warnings") or []),
+            "历史决策缺少独立作品或执行条件核验，请重新生成。",
+        ]
+    return decision
+
+
 def _restored_tool_outputs(plan: dict[str, Any]) -> dict[str, Any]:
     """Restore actual observations only; older snapshots fabricated empty tools."""
     recorded = plan.get("tool_outputs")
@@ -971,7 +1009,7 @@ def _restored_tool_outputs(plan: dict[str, Any]) -> dict[str, Any]:
         outcome = (step.get("metrics") or {}).get("tool_result_status")
         if step.get("status") in {"done", "partial", "blocked", "failed"} or outcome == "retryable_error":
             if outcome or (not plan.get("report_status") and step.get("status") == "done"):
-                restored[tool] = dict(value)
+                restored[tool] = _restored_decision(value) if tool == "research_decision" else dict(value)
     return restored
 
 

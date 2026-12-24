@@ -8,7 +8,7 @@ export function formatRiskLevel(level: string): string {
 
 export function formatGapKind(kind: string): string {
   return kind === "true_gap"
-    ? "跨论文研究空白"
+    ? "跨作品候选缺口"
     : kind === "engineering_gap"
       ? "工程改进机会"
       : kind === "pseudo_gap"
@@ -18,7 +18,7 @@ export function formatGapKind(kind: string): string {
 
 export function formatGapSupportStatus(status: string | undefined): string {
   return status === "corroborated"
-    ? "多论文一致"
+    ? "独立作品一致"
     : status === "conflicted"
       ? "证据冲突"
       : status === "single_source"

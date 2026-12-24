@@ -46,11 +46,18 @@ def memory_step_status(hit_count: int, warnings: list[str]) -> str:
 
 
 def experiment_step_status(status: str) -> str:
-    if status == "blocked":
-        return "blocked"
-    if status == "partial":
-        return "partial"
-    return "complete"
+    return {"ready": "complete", "partial": "partial"}.get(status, "blocked")
+
+
+def gap_evidence_summary(quality: dict) -> str:
+    return (
+        f"独立作品 {quality.get('independent_work_count', '待核对')} 项，"
+        f"冲突组 {quality.get('conflicted_gap_group_count', '待核对')} 个。"
+    )
+
+
+def missing_execution_fields(details: dict[str, dict[str, str]]) -> list[str]:
+    return [name for name, item in details.items() if item.get("status") not in {"ready", "not_required"}]
 
 
 def unique_strings(values: list[str]) -> list[str]:

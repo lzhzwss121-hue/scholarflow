@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
@@ -826,8 +827,46 @@ class DirectionReviewRunStatusResponse(BaseModel):
     completed_at: str | None = None
 
 
+class ExecutionConditions(BaseModel):
+    """A project's current non-secret execution record, never paper defaults."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, str_max_length=160)
+
+    anchor_paper_id: str = ""
+    access_type: Literal["", "code", "api"] = ""
+    access_status: Literal["", "verified", "unavailable", "unknown"] = ""
+    access_evidence: str = Field(default="", max_length=300)
+    provider: str = ""
+    model_version: str = ""
+    sample_size: str = ""
+    seed: str = ""
+    run_protocol: str = Field(default="", max_length=300)
+    compute: str = ""
+    resource_budget: str = ""
+    annotation_protocol: str = Field(default="", max_length=300)
+    success_threshold: str = ""
+    stopping_threshold: str = ""
+
+    @model_validator(mode="after")
+    def non_secret_project_record(self) -> "ExecutionConditions":
+        values = self.model_dump(exclude_defaults=True)
+        if values and not self.anchor_paper_id:
+            raise ValueError("请绑定当前项目中的论文记录。")
+        for value in values.values():
+            if re.search(
+                r"[\x00-\x1f\x7f]|(?:api[ _-]?key|token|secret|password|authorization|"
+                r"credential|密钥|密码|令牌)(?:\s*[:=]|\s+\S)|\bbearer\s+|"
+                r"https?://[^/\s]*@|(?:sk-|gh[pousr]_|github_pat_|AKIA)[a-z0-9_-]{8,}|"
+                r"-----BEGIN .*PRIVATE KEY|[A-Za-z0-9_+/=-]{40,}",
+                value, re.IGNORECASE,
+            ):
+                raise ValueError("执行条件只允许单行非敏感信息，不得提交密钥或凭据。")
+        return self
+
+
 class ResearchDecisionRequest(BaseModel):
     goal: str = Field(default="", max_length=1000)
+    execution_conditions: ExecutionConditions | None = None
 
 
 class GapDecision(BaseModel):
@@ -847,6 +886,9 @@ class GapDecision(BaseModel):
     gap_signature: dict[str, str] = Field(default_factory=dict)
     consistency_score: float = Field(default=0.0, ge=0.0, le=1.0)
     conflict_detected: bool = False
+    independent_work_count: int = Field(default=0, ge=0)
+    work_ids: list[str] = Field(default_factory=list)
+    identity_warnings: list[str] = Field(default_factory=list)
 
 
 class IdeaValidation(BaseModel):
@@ -869,7 +911,7 @@ class DecisionIntent(BaseModel):
 
 
 class ExperimentPlan(BaseModel):
-    status: Literal["ready", "partial", "blocked"] = "ready"
+    status: Literal["ready", "partial", "blocked"] = "blocked"
     anchor_paper_id: str = ""
     anchor_paper_title: str = ""
     claim: str
@@ -884,6 +926,7 @@ class ExperimentPlan(BaseModel):
     unblock_suggestions: list[str] = Field(default_factory=list)
     goal_alignment: dict[str, object] = Field(default_factory=dict)
     readiness_checks: dict[str, str] = Field(default_factory=dict)
+    execution_details: dict[str, dict[str, str]] = Field(default_factory=dict)
     assumptions: list[str] = Field(default_factory=list)
 
 

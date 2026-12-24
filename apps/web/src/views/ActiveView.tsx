@@ -6,7 +6,7 @@ import type {
 } from "@scholarflow/schemas";
 import { ApiOfflineNotice } from "../components/ApiOfflineNotice";
 import type { PaperRow, ViewId } from "../mockData";
-import type { ApiStatus, ProjectDraft, WorkflowViewModel } from "../types/workflow";
+import type { ApiStatus, ProjectDraft, WorkflowActions, WorkflowViewModel } from "../types/workflow";
 import { DirectionReviewView } from "./DirectionReviewView";
 import { ExperimentPlannerView } from "./ExperimentPlannerView";
 import { GapBoardView } from "./GapBoardView";
@@ -61,7 +61,7 @@ export interface ActiveViewProps {
   onCancelAgentRun: () => void;
   onCreateDirectionReview: () => void;
   onCreateProject: () => void;
-  onCreateResearchDecision: () => void;
+  onCreateResearchDecision: WorkflowActions["onCreateResearchDecision"];
   onDecisionGoalChange: (goal: string) => void;
   onDirectionInputChange: (direction: string) => void;
   onDirectionRoundChange: (round: number) => void;
@@ -296,7 +296,7 @@ export function ActiveView({
             decision={researchDecision}
             goal={decisionGoal}
             isGenerating={decisionBusy}
-            onGenerate={onCreateResearchDecision}
+            onGenerate={() => onCreateResearchDecision()}
             onGoalChange={onDecisionGoalChange}
           />
         </>
@@ -306,6 +306,7 @@ export function ActiveView({
         <>
           {offlineNotice}
           <ExperimentPlannerView
+            projectId={activeProject?.id ?? ""}
             apiMessage={apiMessage}
             apiStatus={apiStatus}
             decision={researchDecision}

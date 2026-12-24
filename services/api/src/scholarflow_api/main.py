@@ -53,6 +53,7 @@ from scholarflow_api.routers.rag import (
 )
 from scholarflow_api.routers.research_decisions import (
     create_project_research_decisions,
+    get_project_execution_conditions,
     query_project_research_memory,
     router as research_decisions_router,
 )

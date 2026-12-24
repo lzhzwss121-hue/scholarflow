@@ -64,6 +64,8 @@ import {
 } from "../mockData";
 import { RagAnswerPanel } from "../components/RagAnswerPanel";
 import { isRetrievalWarning } from "../apiClient";
+import { executionLabel, independentCount } from "../lib/decisionState";
+import { ExecutionConditionsForm } from "./ExecutionConditionsForm";
 import {
   normalizeEvidencePack,
   normalizeResearchSight,
@@ -94,6 +96,7 @@ import {
 } from "./shared/ProductViewRuntime";
 
 export function ExperimentPlannerView({
+  projectId,
   apiMessage,
   apiStatus,
   decision,
@@ -102,12 +105,13 @@ export function ExperimentPlannerView({
   onGenerate,
   onGoalChange,
 }: {
+  projectId: string;
   apiMessage: string;
   apiStatus: ApiStatus;
   decision: ApiResearchDecisionResponse | null;
   goal: string;
   isGenerating: boolean;
-  onGenerate: () => void;
+  onGenerate: WorkflowActions["onCreateResearchDecision"];
   onGoalChange: (goal: string) => void;
 }) {
   const plan = decision?.experiment;
@@ -115,7 +119,9 @@ export function ExperimentPlannerView({
   const isPartial = plan?.status === "partial";
   const decisionEvidenceBoundary = buildDecisionEvidenceBoundary(decision);
   const goalConstraints = buildGoalConstraintDisplay(plan?.goal_alignment);
-  const readinessItems = buildReadinessDisplay(plan?.readiness_checks);
+  const readinessItems = buildReadinessDisplay(plan?.readiness_checks, plan?.execution_details);
+  const workCount = independentCount(decision?.evidence_quality?.independent_work_count);
+  const conflictCount = independentCount(decision?.evidence_quality?.conflicted_gap_group_count);
   const experimentNotice = decisionEvidenceBoundary
     ? {
         message: decisionEvidenceBoundary.message,
@@ -164,7 +170,7 @@ export function ExperimentPlannerView({
             className="secondary-command"
             disabled={apiStatus !== "online" || isGenerating}
             type="button"
-            onClick={onGenerate}
+            onClick={() => onGenerate()}
           >
             <FlaskConical size={17} />
             {isGenerating ? "生成中" : "生成实验计划"}
@@ -172,8 +178,18 @@ export function ExperimentPlannerView({
         </div>
         <label>
           实验目标
-          <textarea value={goal} onChange={(event) => onGoalChange(event.target.value)} />
+          <textarea value={goal} placeholder="可选：填写要复现的任务、数据集或资源上限" onChange={(event) => onGoalChange(event.target.value)} />
         </label>
+        {projectId && plan?.anchor_paper_id ? (
+          <ExecutionConditionsForm
+            key={`${projectId}:${plan.anchor_paper_id}`}
+            projectId={projectId}
+            anchorId={plan.anchor_paper_id}
+            title={plan.anchor_paper_title}
+            disabled={apiStatus !== "online" || isGenerating}
+            onGenerate={onGenerate}
+          />
+        ) : null}
         {isGenerating ? <OperationStatusNote apiStatus={apiStatus} message={apiMessage} /> : null}
       </section>
 
@@ -225,6 +241,7 @@ export function ExperimentPlannerView({
               </header>
               <dl>
                 <ExperimentField label="锚点论文" value={plan.anchor_paper_title} />
+                <ExperimentField label="缺口证据" value={`独立作品 ${workCount ?? "待核对"} · 冲突证据 ${conflictCount === undefined ? "待核对" : conflictCount + " 组"}`} />
                 <ExperimentField label="数据集" value={plan.dataset} />
                 <ExperimentField label="对比基线" value={plan.baseline} />
                 <ExperimentField label="评估指标" value={plan.metrics.join("、")} />
@@ -276,7 +293,7 @@ export function ExperimentPlannerView({
                 <span>03</span>
                 <div>
                   <strong>执行条件</strong>
-                  <small>只有全部关键条件明确后才允许标记为可执行</small>
+                  <small>论文配置仅作参考。执行条件依据本项目记录，不会联网验证权限。</small>
                 </div>
               </header>
               <p className="experiment-resource-note">{plan.resources || "尚未提供资源说明。"}</p>
@@ -288,7 +305,11 @@ export function ExperimentPlannerView({
                         <strong>{item.label}</strong>
                         <span>{item.statusLabel}</span>
                       </div>
-                      <p>{item.detail}</p>
+                      {item.detail ? <p>{item.detail}</p> : null}
+                      {item.reason ? <p>{item.reason}</p> : null}
+                      {item.remedy ? <p>补齐方法：{item.remedy}</p> : null}
+                      {item.reference ? <p>{item.reference}</p> : null}
+                      {item.source ? <p>出处：{item.source}</p> : null}
                     </li>
                   ))}
                 </ul>
@@ -380,27 +401,14 @@ type GoalConstraintDisplay = {
 
 type ReadinessDisplayItem = {
   detail: string;
+  source?: string;
+  reason?: string;
+  remedy?: string;
+  reference?: string;
   key: string;
   label: string;
   status: ExperimentStatusTone;
   statusLabel: string;
-};
-
-const readinessFieldLabels: Record<string, string> = {
-  anchor: "论文锚点",
-  annotation: "人工标注",
-  baseline: "对比基线",
-  code_or_api: "代码或 API",
-  compute: "设备与算力",
-  dataset: "数据集",
-  metric: "评估指标",
-  model_version: "模型版本",
-  resource_budget: "资源预算",
-  run_protocol: "运行协议",
-  sample_size: "样本量",
-  seed: "随机种子",
-  stopping_threshold: "停止阈值",
-  success_threshold: "成功阈值",
 };
 
 function buildGoalConstraintDisplay(alignment: Record<string, unknown> | undefined): GoalConstraintDisplay {
@@ -469,35 +477,37 @@ function buildGoalConstraintDisplay(alignment: Record<string, unknown> | undefin
   };
 }
 
-function buildReadinessDisplay(checks: Record<string, string> | undefined): ReadinessDisplayItem[] {
-  if (!checks) {
-    return [];
-  }
-  return Object.entries(checks).map(([key, rawValue]) => {
-    const separator = rawValue.indexOf(":");
-    const rawStatus = separator >= 0 ? rawValue.slice(0, separator).trim() : "unknown";
-    const detail = separator >= 0 ? rawValue.slice(separator + 1).trim() : rawValue;
-    const status: ExperimentStatusTone =
-      rawStatus === "ready"
-        ? "ready"
-        : rawStatus === "blocked"
-          ? "blocked"
-          : rawStatus === "not_required"
-            ? "not-required"
-            : "unknown";
+function buildReadinessDisplay(
+  checks: Record<string, string> = {},
+  details: Record<string, Record<string, string>> = {},
+): ReadinessDisplayItem[] {
+  const labels: Record<string, string> = {
+    ready: "已确认", blocked: "已阻塞", unavailable: "不可用", invalid: "格式无效",
+    conflict: "记录冲突", not_required: "无需新增", reported: "论文报告", unknown: "待补充",
+  };
+  return Object.keys({ ...checks, ...details }).map(key => {
+    const item = details[key];
+    const legacy = checks[key] ?? "";
+    const rawStatus = item?.status ?? (legacy.startsWith("blocked:") ? "blocked" : "unknown");
+    const status: ExperimentStatusTone = rawStatus === "ready" ? "ready"
+      : ["blocked", "unavailable", "conflict", "invalid"].includes(rawStatus) ? "blocked"
+      : rawStatus === "not_required" ? "not-required" : "unknown";
+    const value = item?.value || "未填写";
+    const unit = item?.unit && !value.includes(item.unit) ? `（${item.unit}）` : "";
     return {
-      detail: detail || "未提供说明",
+      detail: item
+        ? rawStatus === "not_required" ? "" : `${item.subject === "paper" ? "论文" : "本项目"}：${value}${unit}`
+        : `旧记录（待核对）：${legacy.replace(/^[a-z_]+:\s*/i, "")}`,
+      reason: item?.reason,
+      remedy: item?.remedy,
+      source: item?.source,
+      reference: item?.paper_value
+        ? [`论文配置：${item.paper_value}`, labels[item.paper_status], item.paper_source].filter(Boolean).join(" · ")
+        : "",
       key,
-      label: readinessFieldLabels[key] ?? "其他执行条件",
+      label: executionLabel(key),
       status,
-      statusLabel:
-        status === "ready"
-          ? "已确认"
-          : status === "blocked"
-            ? "已阻塞"
-            : status === "not-required"
-              ? "无需新增"
-              : "待补充",
+      statusLabel: labels[rawStatus] ?? "待核对",
     };
   });
 }

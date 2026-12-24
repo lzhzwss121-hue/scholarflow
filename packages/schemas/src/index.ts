@@ -339,6 +339,7 @@ export interface ApiDirectionReviewRunStatusResponse {
     completed_at: string | null;
 }
 export type ApiResearchDecisionRequest = ApiSchema<"ResearchDecisionRequest">;
+export type ApiExecutionConditions = NonNullable<ApiResearchDecisionRequest["execution_conditions"]>;
 export interface ApiGapDecision {
     id: string;
     title: string;
@@ -351,11 +352,22 @@ export interface ApiGapDecision {
     support_status?: "insufficient" | "single_source" | "corroborated" | "conflicted";
     confidence?: "low" | "medium" | "high";
     paper_ids?: string[];
+    independent_work_count?: number;
+    work_ids?: string[];
+    identity_warnings?: string[];
     evidence_refs?: Array<{
         paper_id: string;
         paper_title: string;
         snippet_id: string;
         source: string;
+        paper_source?: string;
+        version?: string;
+        work_id?: string;
+        identity_status?: string;
+        identity_warning?: string;
+        aliases?: string;
+        artifact_id?: string;
+        conflict?: string;
         section: string;
         page: string;
         text: string;
@@ -399,6 +411,7 @@ export interface ApiExperimentPlan {
     unblock_suggestions: string[];
     goal_alignment?: Record<string, unknown>;
     readiness_checks?: Record<string, string>;
+    execution_details?: Record<string, Record<string, string>>;
     assumptions?: string[];
 }
 export interface ApiResearchDecisionResponse {

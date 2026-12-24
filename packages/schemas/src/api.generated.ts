@@ -291,6 +291,22 @@ export interface components {
         "section"?: string;
         "page"?: number | null;
       };
+    "ExecutionConditions": {
+        "anchor_paper_id"?: string;
+        "access_type"?: "" | "code" | "api";
+        "access_status"?: "" | "verified" | "unavailable" | "unknown";
+        "access_evidence"?: string;
+        "provider"?: string;
+        "model_version"?: string;
+        "sample_size"?: string;
+        "seed"?: string;
+        "run_protocol"?: string;
+        "compute"?: string;
+        "resource_budget"?: string;
+        "annotation_protocol"?: string;
+        "success_threshold"?: string;
+        "stopping_threshold"?: string;
+      };
     "ExperimentPlan": {
         "status"?: "ready" | "partial" | "blocked";
         "anchor_paper_id"?: string;
@@ -310,6 +326,11 @@ export interface components {
         };
         "readiness_checks"?: {
           [key: string]: string;
+        };
+        "execution_details"?: {
+          [key: string]: {
+            [key: string]: string;
+          };
         };
         "assumptions"?: Array<string>;
       };
@@ -347,6 +368,9 @@ export interface components {
         };
         "consistency_score"?: number;
         "conflict_detected"?: boolean;
+        "independent_work_count"?: number;
+        "work_ids"?: Array<string>;
+        "identity_warnings"?: Array<string>;
       };
     "HTTPValidationError": {
         "detail"?: Array<components["schemas"]["ValidationError"]>;
@@ -823,6 +847,7 @@ export interface components {
       };
     "ResearchDecisionRequest": {
         "goal"?: string;
+        "execution_conditions"?: components["schemas"]["ExecutionConditions"] | null;
       };
     "ResearchDecisionResponse": {
         "gaps": Array<components["schemas"]["GapDecision"]>;
@@ -1011,6 +1036,9 @@ export interface paths {
   };
   "/projects/{project_id}/direction-reviews": {
     post: { operationId: "create_project_direction_review_projects__project_id__direction_reviews_post" };
+  };
+  "/projects/{project_id}/execution-conditions": {
+    get: { operationId: "get_project_execution_conditions_projects__project_id__execution_conditions_get" };
   };
   "/projects/{project_id}/literature/search": {
     post: { operationId: "search_project_literature_projects__project_id__literature_search_post" };

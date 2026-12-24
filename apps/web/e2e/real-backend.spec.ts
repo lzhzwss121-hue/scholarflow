@@ -52,13 +52,19 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
   const literatureResponse = await literatureResponsePromise;
   expect(literatureResponse.status()).toBe(200);
   const literaturePayload = (await literatureResponse.json()) as {
-    papers: Array<{ id: string; title: string }>;
+    papers: Array<{ id: string; title: string; source: string }>;
   };
-  expect(literaturePayload.papers).toHaveLength(10);
-  await expect(page.locator(".product-paper-table tbody tr")).toHaveCount(10);
+  // Ten titles, two also returned by a second index within the twelve-record limit.
+  expect(literaturePayload.papers).toHaveLength(12);
+  expect(new Set(literaturePayload.papers.map(p => p.id)).size).toBe(12);
+  expect(new Set(literaturePayload.papers.map(p => p.title)).size).toBe(10);
+  expect(literaturePayload.papers.filter(p => p.source === "openalex")).toHaveLength(2);
+  await expect(page.locator(".product-paper-table tbody tr")).toHaveCount(12);
   for (const paper of literaturePayload.papers) {
     await expect(
-      page.locator(".product-paper-table tbody").getByText(paper.title, { exact: true }),
+      page.locator(".product-paper-table tbody tr")
+        .filter({ has: page.getByText(paper.source, { exact: true }) })
+        .getByText(paper.title, { exact: true }),
     ).toBeVisible();
   }
 
@@ -146,7 +152,7 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
   await expect(page.getByRole("heading", { name: "本次没有可展示论文" })).toBeVisible();
 
   await page.getByLabel("项目").selectOption({ label: "真实后端最终验收" });
-  await expect(page.locator(".product-paper-table tbody tr")).toHaveCount(10);
+  await expect(page.locator(".product-paper-table tbody tr")).toHaveCount(12);
 
   expect(coreApiResponses.some((item) => item.path === "/projects" && item.method === "POST" && item.status === 201)).toBe(true);
   expect(coreApiResponses.some((item) => item.path.includes("/literature/search") && item.status === 200)).toBe(true);
@@ -192,6 +198,11 @@ test("real worker publishes one bound Agent report and reload does not replay it
   });
   expect(status.artifact.content_markdown).toContain(`Status: ${status.status}`);
   const { evidence_status, experiment_status } = status.summary_metrics;
+  expect(status.summary_metrics.independent_work_count).toBe(0);
+  expect(status.summary_metrics.conflicted_gap_group_count).toBe(0);
+  expect(status.summary_metrics.missing_execution_fields).toContain("anchor");
+  expect(report.tool_outputs.research_decision.missing_execution_fields).toEqual(status.summary_metrics.missing_execution_fields);
+  expect(status.artifact.content_markdown).toContain("Missing execution fields: anchor");
   expect(status.artifact.content_markdown).toContain(`Evidence: ${evidence_status} · Experiment readiness: ${experiment_status}`);
   const beforeReload = polls;
   for (const reload of [false, true]) {
@@ -210,7 +221,65 @@ test("real worker publishes one bound Agent report and reload does not replay it
   expect(executions).toBe(1);
 });
 
-function buildResearchPdf(): Buffer {
+test("project conditions are checked against a parsed PDF and revocation survives reload", async ({ page, request }) => {
+  const project = await (await request.post(`${API_BASE_URL}/projects`, {
+    data: { title: "Execution conditions round trip", keyword: "object hallucination" },
+  })).json();
+  const base = `${API_BASE_URL}/projects/${project.id}`;
+  const literature = await request.post(`${base}/literature/search`, {
+    data: { query: "object hallucination vision language model evidence faithfulness", sources: ["arxiv"] },
+  });
+  const [paper] = (await literature.json()).papers;
+  const upload = await request.post(`${base}/papers/${paper.id}/full-text`, {
+    headers: { "Content-Type": "application/pdf" }, data: buildResearchPdf(true),
+  });
+  expect(upload.status()).toBe(200);
+  const before = await (await request.post(`${base}/research-decisions`, { data: {} })).json();
+  expect(before.experiment.status, JSON.stringify(before.experiment.unblock_suggestions)).toBe("partial");
+  expect(before.experiment.anchor_paper_id).toBe(paper.id);
+  expect(await (await request.get(`${base}/execution-conditions`)).json()).toEqual({});
+  await page.goto("/#dashboard");
+  await page.getByLabel("项目", { exact: true }).selectOption(project.id);
+  await page.goto("/#experiment-planner");
+  const badge = page.locator(".experiment-status-badge");
+  await expect(badge).toHaveAttribute("data-status", "partial");
+  await expect(page.getByLabel("实验目标")).toHaveValue("");
+  const editor = page.getByText("录入项目执行条件", { exact: true });
+  await editor.click();
+  const form = page.getByRole("form", { name: "项目执行条件" });
+  await form.getByLabel("访问方式").selectOption("code");
+  await form.getByLabel("访问状态").selectOption("verified");
+  for (const [key, value] of Object.entries({
+    核验依据: "local smoke test passed: revision 8f3a2d1", 模型版本: "LLaVA-1.5",
+    样本量: "500", 随机种子: "0", 运行协议: "python evaluate.py --seed 0",
+    设备与算力: "1x A100 40GB", 资源预算: "8 GPU-hours",
+    成功阈值: "accuracy >= 85%", 停止阈值: "stop after 8 GPU-hours",
+  })) await form.getByLabel(key).fill(value);
+  const save = form.getByRole("button", { name: "保存并重新评估" });
+  async function saveAndRead() {
+    const done = page.waitForResponse(r => r.url() === base + "/research-decisions" && r.request().method() === "POST");
+    await save.click();
+    const response = await done;
+    expect(response.status()).toBe(201);
+    return (await response.json()).experiment;
+  }
+  const complete = await saveAndRead();
+  expect(complete.status, JSON.stringify(complete.unblock_suggestions)).toBe("ready");
+  await expect(badge).toHaveAttribute("data-status", "ready");
+  await page.reload();
+  await expect(badge).toHaveAttribute("data-status", "ready");
+  await editor.click();
+  await expect(form.getByLabel("随机种子")).toHaveValue("0");
+  await form.getByLabel("访问状态").selectOption("unavailable");
+  const revoked = await saveAndRead();
+  expect(revoked.status).toBe("partial");
+  expect(revoked.execution_details.code_or_api.status).toBe("unavailable");
+  await page.reload();
+  await expect(badge).toHaveAttribute("data-status", "partial");
+  await expect(page.locator(".experiment-check-list")).toContainText("不可用");
+});
+
+function buildResearchPdf(withAnchor = false): Buffer {
   const pageTexts = [
     [
       "Abstract",
@@ -226,6 +295,12 @@ function buildResearchPdf(): Buffer {
       "To reproduce our workflow, run convolution on the input.",
       "We introduce a novel loss function and prove a new theorem about reconstruction error.",
       "Experiments",
+      ...(withAnchor ? [
+        "We evaluate our method on POPE and COCO datasets.",
+        "Evaluation metrics include CHAIRs, CHAIRi, and accuracy.",
+        "Baselines include LLaVA, VCD, and ICD.",
+        "We show that our method improves accuracy over LLaVA.",
+      ] : []),
       "We evaluate Dataset A with Baseline B, citation precision, hallucination rate, and three random seeds.",
       "Ten percent is reported as a relative percentage and not as ten percentage points.",
       "Higher citation precision is better while lower hallucination rate is better.",

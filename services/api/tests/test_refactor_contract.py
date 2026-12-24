@@ -26,6 +26,7 @@ EXPECTED_ROUTE_METHODS = {
     "/projects/{project_id}/direction-review-runs/{run_id}": ["GET"],
     "/projects/{project_id}/direction-review-runs/{run_id}/cancel": ["POST"],
     "/projects/{project_id}/direction-reviews": ["POST"],
+    "/projects/{project_id}/execution-conditions": ["GET"],
     "/projects/{project_id}/literature/search": ["POST"],
     "/projects/{project_id}/paper-cards": ["GET", "POST"],
     "/projects/{project_id}/papers": ["GET"],

@@ -1170,6 +1170,9 @@ def sanitize_tool_result_data(data: dict[str, Any]) -> dict[str, Any]:
         "decision_status",
         "experiment_status",
         "gap_count",
+        "independent_work_count",
+        "conflicted_gap_group_count",
+        "missing_execution_fields",
         "reliability_status",
         "warnings",
         "errors",
@@ -1807,7 +1810,11 @@ def render_output_summary(outputs: dict[str, Any]) -> str:
         data = outputs["research_decision"]
         lines.append(f"- Research Decision: {data.get('decision_status', 'unknown')}, "
                      f"gaps={data.get('gap_count', 'unknown')}, "
+                     f"independent works={data.get('independent_work_count', 'unknown')}, "
+                     f"conflicted groups={data.get('conflicted_gap_group_count', 'unknown')}, "
                      f"experiment={data.get('experiment_status', 'unknown')}.")
+        if data.get("missing_execution_fields"):
+            lines.append("- Missing execution fields: " + ", ".join(data["missing_execution_fields"]))
     if outputs.get("search_mock_papers", {}).get("demo_mode"):
         lines.append("- Demo Mode: mock paper candidates were used.")
     return "\n".join(lines) if lines else "No recognized tool outputs recorded."

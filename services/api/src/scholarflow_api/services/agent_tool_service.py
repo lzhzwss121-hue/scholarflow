@@ -15,7 +15,7 @@ from scholarflow_api.api_helpers import (
     fetch_project_paper_card_dicts,
     fetch_project_paper_dicts,
     fetch_project_papers_by_ids,
-    fetch_read_paper_titles,
+    fetch_read_paper_records,
     infer_agent_direction,
     insert_artifact_row,
     insert_paper_candidates,
@@ -45,6 +45,8 @@ from scholarflow_api.rag_index import index_paper_full_text
 from scholarflow_api.repositories.agent_run_repository import (
     insert_direction_review_paper_card,
 )
+from scholarflow_api.repositories.research_decision_repository import load_execution_conditions
+from scholarflow_api.services.workflow_response import gap_evidence_summary, missing_execution_fields
 from scholarflow_api.research_decisions import (
     generate_research_decisions,
     render_decision_json,
@@ -135,8 +137,8 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             connection,
             context.project["id"],
         )
-        previous_titles = (
-            fetch_read_paper_titles(connection, context.project["id"])
+        previous_records = (
+            fetch_read_paper_records(connection, context.project["id"])
             if round_index > 1
             else []
         )
@@ -149,7 +151,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
         ) = retrieve_direction_candidate_pool(
             direction,
             round_index,
-            previous_titles,
+            previous_records,
         )
         now = utc_now()
         paper_ids = insert_paper_candidates(
@@ -188,7 +190,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             scope,
             baseline_map,
             readings,
-            previous_read_count=len(previous_titles),
+            previous_read_count=len(previous_records),
             errors=errors,
             relevance_coverage=relevance_coverage,
         )
@@ -229,7 +231,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
                 project_id=context.project["id"],
                 title=(
                     f"agent_direction_round_{round_index}_paper_card_"
-                    f"{paper_slug(reading.card.paper_title)}.md"
+                    f"{paper_slug(reading.card.paper_title)}_{reading.paper['id']}.md"
                 ),
                 kind="markdown",
                 content_markdown=render_card_markdown(
@@ -434,13 +436,21 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             connection,
             context.project["id"],
         )
+        # Never grant access from a model-supplied or stale project snapshot.
+        conditions = load_execution_conditions(connection, context.project["id"])
         bundle = generate_research_decisions(
-            context.project,
+            {**context.project, "execution_conditions": conditions.model_dump(exclude_defaults=True)},
             papers,
             paper_cards,
             context.task,
         )
         bundle_json = render_decision_json(bundle)
+        missing = missing_execution_fields(bundle.experiment.execution_details)
+        decision_metrics = {
+            "independent_work_count": bundle.evidence_quality["independent_work_count"],
+            "conflicted_gap_group_count": bundle.evidence_quality["conflicted_gap_group_count"],
+            "missing_execution_fields": missing,
+        }
         artifacts = [
             insert_artifact_row(
                 connection=connection,
@@ -487,9 +497,12 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
             status="success",
             summary=(
                 f"决策状态：{bundle.decision_status}；Gap 条目：{len(bundle.gaps)}；"
+                f"{gap_evidence_summary(bundle.evidence_quality)}"
                 f"实验就绪状态：{bundle.experiment.status}。"
+                + ("缺项：" + "、".join(missing) if missing else "")
             ),
             summary_metrics={
+                **decision_metrics,
                 "gap_count": len(bundle.gaps),
                 "artifact_count": len(artifacts),
                 "experiment_status": bundle.experiment.status,
@@ -501,6 +514,7 @@ def build_agent_tool_registry(connection: Any) -> ToolRegistry:
                 **build_warning_summary_metrics(bundle.warnings),
             },
             data={
+                **decision_metrics,
                 "artifacts": artifacts,
                 "artifact_id": artifacts[-1]["id"],
                 "gap_count": len(bundle.gaps),

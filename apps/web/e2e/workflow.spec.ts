@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 function artifactSummary(artifact: {
   id: string;
@@ -2805,6 +2805,182 @@ test("experiment planner keeps verified anchors partial until execution details 
   const experimentStep = page.locator(".workflow-step", { hasText: "Experiment Plan" });
   await expect(experimentStep.getByText("partial", { exact: true })).toBeVisible();
   await expect(experimentStep.getByText("科研锚点已核验，执行参数尚未补齐", { exact: true })).toBeVisible();
+});
+
+test.describe("project execution conditions", () => {
+  const project = { id: "project_decision_v5", title: "Condition checks", keyword: "reproducibility" };
+  const anchor = "paper_arxiv";
+  const detail = (status: string, value: string, subject = "project") => ({
+    subject, status, value, source: subject === "paper" ? "pdf.full_text" : "project.execution_conditions",
+  });
+  const experiment = {
+    status: "ready", anchor_paper_id: anchor, anchor_paper_title: "Repeatability", claim: "Check error rate",
+    baseline: "V1", dataset: "Dataset A", metrics: ["accuracy"], ablations: [], resources: "",
+    timeline: [], success_criterion: "", failure_criterion: "", unblock_suggestions: [],
+    readiness_checks: { code_or_api: "ready: available", sample_size: "ready: unknown" },
+  };
+  const gap = {
+    id: "g1", title: "Domain shift", kind: "true_gap", confidence: "high", support_status: "corroborated",
+    paper_ids: [anchor, "paper_openalex"], evidence_refs: ["arxiv", "openalex"].map((paper_source, index) => ({
+      paper_id: "paper_" + paper_source, paper_title: "Repeatability", paper_source, source: "pdf.full_text",
+      version: "v" + (index + 1), snippet_id: "s", work_id: "doi:10.1234/example", text: "Version " + (index + 1),
+    })),
+  };
+  const legacy = {
+    gaps: [gap], validation: { idea: "Candidate" }, experiment,
+    decision_status: "complete", evidence_quality: { corroborated_gap_group_count: 1 },
+  };
+  async function mount(page: Page, initial: object) {
+    let payload = initial;
+    let conditions: Record<string, string> = {};
+    let calls = 0;
+    const artifact = () => ({
+      id: "identity_artifact", project_id: project.id, kind: "markdown", title: "experiment_plan.md",
+      content_json: JSON.stringify(payload), content_markdown: "", created_at: "2026-07-03", updated_at: "2026-07-03",
+    });
+    await page.route("**/health", route => route.fulfill({ json: { status: "ok" } }));
+    await page.route("**/projects", route => route.fulfill({ json: [project] }));
+    await page.route("**/artifacts/identity_artifact", route => route.fulfill({ json: artifact() }));
+    await page.route("**/projects/project_decision_v5/**", route => {
+      const url = route.request().url();
+      if (url.endsWith("/research-decisions")) {
+        const body = route.request().postDataJSON();
+        if (body.execution_conditions !== undefined) conditions = body.execution_conditions;
+        calls++;
+        return route.fulfill({ status: 201, json: { ...payload, artifacts: [artifact()] } });
+      }
+      return route.fulfill({ json: url.endsWith("/execution-conditions") ? conditions
+        : url.endsWith("/artifacts/summary") ? [artifactSummary(artifact())] : url.endsWith("/latest") ? null : [] });
+    });
+    return { set: (data: object) => { payload = data; }, saved: () => conditions, calls: () => calls };
+  }
+
+  test("legacy decisions cannot assert ready or independent support; conflicting versions remain locatable", async ({ page }) => {
+    const remote = await mount(page, legacy);
+    await page.goto("/#experiment-planner");
+    await expect(page.locator(".experiment-status-badge")).toHaveAttribute("data-status", "partial");
+    await expect(page.locator(".experiment-check-list")).not.toContainText("已确认");
+    await page.goto("/#gap-board");
+    await expect(page.locator(".gap-card")).toContainText("独立作品数待核对");
+    await expect(page.locator(".gap-card")).not.toContainText(/跨论文研究空白|多论文一致|高置信/);
+    await expect(page.locator(".validation-summary")).not.toContainText("已完成");
+    const current = { ...legacy, decision_status: "partial",
+      evidence_quality: { independent_work_count: 1, conflicted_gap_group_count: 1, identity_warnings: ["版本相互矛盾"] },
+      gaps: [{ ...gap, kind: "engineering_gap", support_status: "conflicted", conflict_detected: true,
+        confidence: "low", independent_work_count: 1, work_ids: ["doi:10.1234/example"] }],
+    };
+    remote.set(current);
+    await page.reload();
+    await expect(page.locator(".validation-summary")).toContainText("独立作品 1");
+    await expect(page.locator(".validation-summary")).toContainText("冲突证据 1 组");
+    await expect(page.getByText("版本相互矛盾", { exact: true })).toBeVisible();
+    await expect(page.locator(".gap-card")).toContainText("证据冲突");
+    await page.locator(".gap-evidence-details summary").click();
+    const refs = page.locator(".gap-evidence-details article");
+    await expect(refs).toHaveCount(2);
+    await expect(refs.first()).toContainText("doi:10.1234/example");
+    await expect(refs.last()).toContainText("openalex");
+    await expect(refs.last()).toContainText("v2");
+    const secondWork = "arxiv:2602.45678";
+    remote.set({ ...current, evidence_quality: { independent_work_count: 2, corroborated_gap_group_count: 1 },
+      gaps: [{ ...gap, independent_work_count: 2, work_ids: ["doi:10.1234/example", secondWork],
+        evidence_refs: [gap.evidence_refs[0], { ...gap.evidence_refs[1], work_id: secondWork }] }] });
+    await page.reload();
+    await expect(page.locator(".gap-card")).toContainText("独立作品 2");
+    await expect(page.locator(".gap-card")).toContainText("独立作品一致");
+  });
+
+  test("complete execution records remain ready, an unavailable permission invalidates that snapshot", async ({ page }) => {
+    const settings = {
+      anchor: detail("ready", "Repeatability", "paper"),
+      baseline: detail("ready", "V1", "paper"),
+      dataset: detail("ready", "Dataset A", "paper"),
+      metric: detail("ready", "accuracy", "paper"),
+      code_or_api: detail("ready", "local smoke test passed: revision 8f3a2d1"),
+      model_version: detail("ready", "model-v1"),
+      sample_size: detail("ready", "120"),
+      seed: detail("ready", "0"),
+      run_protocol: detail("ready", "python evaluate.py"),
+      compute: detail("ready", "1x A100 40GB"),
+      resource_budget: detail("ready", "8 GPU-hours"),
+      annotation: detail("not_required", ""),
+      success_threshold: detail("ready", "accuracy >= 90%"),
+      stopping_threshold: detail("ready", "stop after 8 GPU-hours"),
+    };
+    const payload = { ...legacy, gaps: [], decision_status: "partial", evidence_quality: { independent_work_count: 1 },
+      experiment: { ...experiment, execution_details: settings } };
+    const remote = await mount(page, payload);
+    await page.goto("/#experiment-planner");
+    const badge = page.locator(".experiment-status-badge");
+    await expect(badge).toHaveAttribute("data-status", "ready");
+    await expect(page.locator(".experiment-check-list li").filter({ hasText: "随机种子" })).toContainText("本项目：0");
+    remote.set({ ...payload, experiment: { ...experiment,
+      execution_details: { ...settings, code_or_api: detail("unavailable", "permission revoked") } } });
+    await page.reload();
+    await expect(badge).toHaveAttribute("data-status", "partial");
+    await expect(page.locator(".experiment-check-list li").filter({ hasText: "代码或 API" })).toContainText("不可用");
+    await page.goto("/#gap-board");
+    await expect(page.locator(".validation-summary")).toContainText("实验待补：代码或 API");
+    remote.set({ ...payload, experiment: { ...experiment, status: "blocked", goal_alignment: { status: "mismatch" } } });
+    await page.goto("/#experiment-planner");
+    await page.reload();
+    await expect(badge).toHaveAttribute("data-status", "blocked");
+    await page.getByText("录入项目执行条件", { exact: true }).click();
+    await expect(page.getByLabel("设备与算力")).toBeEditable();
+  });
+
+  test("paper configuration stays separate from project inputs through save, reload and clear", async ({ page }) => {
+    const remote = await mount(page, { ...legacy, decision_status: "partial", gaps: [],
+      experiment: { ...experiment, status: "partial", execution_details: {
+        code_or_api: { ...detail("unavailable", "not available"), reason: "访问被拒绝", remedy: "补充访问记录" },
+        sample_size: { ...detail("unknown", ""), paper_value: "500", paper_source: "Table 3", reason: "缺少项目样本量" },
+        seed: detail("ready", "0"),
+      } },
+    });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto("/#experiment-planner");
+    const checks = page.locator(".experiment-check-list");
+    await expect(checks).toContainText("访问被拒绝");
+    await expect(checks).toContainText("补充访问记录");
+    await expect(checks).toContainText("论文配置：500");
+    await expect(checks).toContainText("Table 3");
+    const open = page.getByText("录入项目执行条件", { exact: true });
+    await open.click();
+    const form = page.getByRole("form", { name: "项目执行条件" });
+    await expect(form.getByLabel("样本量")).toHaveValue("");
+    await form.getByLabel("样本量").fill("120");
+    await form.getByLabel("随机种子").fill("0");
+    await form.getByLabel("访问方式").selectOption("code");
+    await form.getByLabel("访问状态").selectOption("verified");
+    await form.getByLabel("核验依据").fill("API_KEY=fixture_do_not_save");
+    const save = form.getByRole("button", { name: "保存并重新评估" });
+    await save.click();
+    await expect(form.getByRole("alert")).toContainText("密钥");
+    expect(remote.calls()).toBe(0);
+    await form.getByLabel("核验依据").fill("local smoke test passed: revision 8f3a2d1");
+    await save.click();
+    await expect.poll(remote.saved).toMatchObject({ anchor_paper_id: anchor, sample_size: "120", seed: "0", access_type: "code" });
+    await page.reload();
+    await open.click();
+    await expect(form.getByLabel("样本量")).toHaveValue("120");
+    await expect(form.getByLabel("随机种子")).toHaveValue("0");
+    await page.getByRole("button", { name: "生成实验计划" }).click();
+    await expect.poll(remote.calls).toBe(2);
+    expect(remote.saved()).toMatchObject({ anchor_paper_id: anchor, sample_size: "120", seed: "0" });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(1);
+    await form.getByRole("button", { name: "清空已存条件" }).click();
+    await form.getByRole("button", { name: "确认清空" }).click();
+    await expect.poll(remote.saved).toEqual({});
+    await expect(form.getByLabel("随机种子")).toHaveValue("");
+    await form.getByLabel("随机种子").fill("7");
+    await save.click();
+    await expect.poll(remote.saved).toMatchObject({ seed: "7", anchor_paper_id: anchor });
+    remote.set({ ...legacy, experiment: { ...experiment, anchor_paper_id: "another_paper" } });
+    await page.reload();
+    await open.click();
+    await expect(form.getByLabel("随机种子")).toHaveValue("");
+    await expect(page.getByText(/已有条件属于另一篇论文/)).toBeVisible();
+  });
 });
 
 test("restored durable Direction Review keeps polling after API restart and handles cancellation", async ({ page }) => {
