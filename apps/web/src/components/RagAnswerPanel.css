@@ -1,0 +1,19 @@
+.rag-answer-workspace,
+.rag-empty-panel {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.rag-source-origin {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--sf-ink-muted);
+}
+
+@media (max-width: 560px) {
+  .rag-citation-buttons button {
+    min-height: 44px;
+  }
+}

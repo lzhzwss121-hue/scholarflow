@@ -698,7 +698,7 @@ def _metric_table(section: dict[str, Any]) -> list[str]:
         "| Metric | Value | Denominator |",
         "| --- | ---: | ---: |",
         *(
-            f"| `{key}` | {json.dumps(value)} | {denominators.get(key, '—')} |"
+            f"| `{key}` | {'无可评案例' if denominators.get(key) == 0 else json.dumps(value)} | {denominators.get(key, '—')} |"
             for key, value in section["metrics"].items()
         ),
     ]
@@ -723,9 +723,9 @@ def _development_details(section: dict[str, Any]) -> list[str]:
         ("validation_coverage", "validated_count", "candidate_count"),
         ("execution_coverage", "executed_count", "validated_count"),
     ):
-        lines.append(
-            f"- `{key}`: {json.dumps(section[key])} ({section[numerator]}/{section[denominator]})"
-        )
+        coverage = (f"{json.dumps(section[key])} ({section[numerator]}/{section[denominator]})"
+                    if section[denominator] else "无可评案例（分母为 0）")
+        lines.append(f"- `{key}`: {coverage}")
     validation = section.get("source_validation") or {}
     for label, key in (("候选（不含停用）", "candidate_coverage"), ("本轮已验证", "validated_coverage")):
         coverage = section[key]
@@ -765,6 +765,8 @@ def render_evaluation_markdown(report: dict[str, Any]) -> str:
         "## constructed_fixture",
         "",
         f"Status: `{constructed['status']}`; cases: {constructed['result']['case_count']}",
+        f"可答题 {constructed['result'].get('answerable_count', '未记录')}；"
+        f"拒答题 {constructed['result'].get('refusal_count', '未记录')}。",
         "",
         "> " + constructed["interpretation"],
         *_metric_table(constructed),

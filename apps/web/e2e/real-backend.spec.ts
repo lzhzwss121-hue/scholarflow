@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
-import { mkdir, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 const API_BASE_URL = "http://127.0.0.1:18010";
@@ -111,7 +112,8 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
   await ragQuestion.fill("Set5 的 PSNR 是多少？");
   const answered = page.waitForResponse(r => r.url().endsWith("/rag-answer") && r.request().method() === "POST");
   await page.getByRole("button", { name: "检索原文并回答" }).click();
-  const { retrieval } = await (await answered).json();
+  const payload = await (await answered).json();
+  const { retrieval } = payload;
   expect(retrieval.fts_candidate_chunks).toBeGreaterThan(0);
   expect(retrieval.matched_concepts.length).toBeGreaterThan(0);
   const explanation = page.getByLabel("rag retrieval explanation");
@@ -119,9 +121,53 @@ test("real FastAPI closes project, PDF, Paper Card, RAG refusal and blocked Expe
   await expect(explanation).toContainText(`FTS 候选 ${retrieval.fts_candidate_chunks}`);
   await expect(page.locator(".rag-answer-body")).toContainText("Set5 PSNR is 32.4 dB.");
   await expect(page.locator(".rag-answer-body")).not.toContainText("graphics processor");
-  await expect(page.getByLabel("rag answer dimensions")).toContainText("事实正确性未知");
+  await expect(page.getByLabel("rag answer dimensions")).toContainText("事实正确性未评估");
   const excerpt = page.locator(".rag-evidence-card mark").filter({ hasText: "Set5 PSNR is 32.4 dB." });
   await expect(excerpt.first()).toBeVisible();
+  await expect(page.locator(".workflow-step", { hasText: "Paper Memory" })).toHaveAttribute("data-status", "partial");
+  const claim = payload.claims.find((item: { statement: string }) => item.statement.includes("32.4"));
+  expect(claim.verification.status).toBe("supported");
+  const id = claim.citation_ids[0];
+  expect(claim.quote_spans).toContainEqual(expect.objectContaining({ citation_id: id }));
+  const source = payload.citations.find((item: { citation_id: string }) => item.citation_id === id);
+  expect(source).toMatchObject({ paper_id: literaturePayload.papers[0].id, page_start: 3 });
+  const target = `rag-evidence-${encodeURIComponent(id)}`;
+  const jump = page.locator(`.rag-citation-buttons [aria-controls="${target}"]`).first();
+  const card = page.locator(`[id="${target}"]`);
+  const main = page.locator(".workflow-main");
+  for (const width of [1440, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: width > 600 ? 960 : 844 });
+    const capture = width === 1440 || width === 390;
+    if (capture) {
+      await page.locator(".rag-answer-workspace").evaluate(el => {
+        const headerBottom = document.querySelector(".workflow-header")!.getBoundingClientRect().bottom;
+        document.querySelector(".workflow-main")!.scrollTop += el.getBoundingClientRect().top - Math.max(0, headerBottom) - 12;
+      });
+      await page.screenshot({ path: path.join(acceptanceRoot, `answer-${width}.png`), animations: "disabled" });
+    }
+    await jump.press("Enter");
+    await expect(card).toBeFocused();
+    await expect(card.locator("mark").first()).toHaveText("Set5 PSNR is 32.4 dB.");
+    await expect(card.locator("mark").first()).toBeInViewport({ timeout: 2500 });
+    if (capture) {
+      await page.screenshot({ path: path.join(acceptanceRoot, `citation-${width}.png`), animations: "disabled" });
+    }
+    const details = card.locator("summary");
+    await details.focus();
+    const before = await main.evaluate(el => el.scrollTop);
+    expect(before).toBeGreaterThan(0);
+    await details.press("Enter");
+    await expect(card.locator("details")).toHaveAttribute("open", "");
+    const after = await main.evaluate(el => el.scrollTop);
+    console.log(`Evidence ${width}px: scrollTop ${before} -> ${after}; page ${source.page_start}; ${claim.verification.method}`);
+    expect(Math.abs(after - before)).toBeLessThanOrEqual(1);
+    const overflow = await page.evaluate(() => [document.documentElement,
+      ...document.querySelectorAll(".workflow-main, .workflow-content")].map(el => el.scrollWidth - el.clientWidth));
+    expect(Math.max(...overflow), `page overflow at ${width}px`).toBeLessThanOrEqual(1);
+    await details.press("Enter");
+  }
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await page.getByRole("button", { name: "展开工作流侧栏" }).click();
 
   await page.getByLabel("用户问题").fill("object hallucination baseline");
   await page.getByRole("button", { name: "检索记忆并回答" }).click();
@@ -207,6 +253,21 @@ test("real worker publishes one bound Agent report and reload does not replay it
     summary_metrics: status.summary_metrics, plan: { steps: status.steps },
   });
   expect(status.artifact.content_markdown).toContain(`Status: ${status.status}`);
+  const database = process.env.SCHOLARFLOW_DB_PATH ?? path.join(acceptanceRoot, "scholarflow.sqlite3");
+  const stored = JSON.parse(execFileSync("../../.venv/bin/python", [
+    "e2e/real_backend_harness.py", "report", database, plan.run_id,
+  ], { encoding: "utf8" }));
+  expect(stored).toEqual({
+    project_id: project.id, status: status.status, result_artifact_id: status.artifact.id,
+    content_markdown: status.artifact.content_markdown,
+  });
+  const usage = status.budget_usage;
+  expect(usage).toMatchObject({
+    ...report.bounded_agent.budgets, steps_executed: report.bounded_agent.steps_executed,
+    runtime_seconds_used: report.bounded_agent.runtime_seconds_used,
+  });
+  const tools = `工具 ${usage.steps_executed} / ${usage.max_steps}`;
+  expect(stored.content_markdown).toContain(tools);
   const { evidence_status, experiment_status } = status.summary_metrics;
   expect(status.summary_metrics.independent_work_count).toBe(0);
   expect(status.summary_metrics.conflicted_gap_group_count).toBe(0);
@@ -228,6 +289,11 @@ test("real worker publishes one bound Agent report and reload does not replay it
     await expect(panel.getByTestId("agent-evidence")).toContainText(evidence_status);
     await expect(panel.getByTestId("agent-experiment")).toContainText(experiment_status);
     const history = panel.getByLabel("检索与决策记录");
+    await expect(history.getByLabel("执行预算")).toContainText(tools);
+    const downloading = page.waitForEvent("download");
+    await panel.getByRole("button", { name: "下载最终报告", exact: true }).click();
+    const download = await downloading;
+    expect(await readFile(await download.path())).toEqual(Buffer.from(stored.content_markdown));
     await expect(history).toContainText("本地固定流程");
     await expect(history.getByLabel("第 1 次检索")).toContainText(search.query);
     await expect(history).not.toContainText("模型决策");

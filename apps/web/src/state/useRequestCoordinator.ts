@@ -5,6 +5,7 @@ export type RequestScope =
   | "resources"
   | "artifact"
   | "agent"
+  | "agent-refresh"
   | "literature"
   | "direction"
   | "paper-card"
@@ -30,6 +31,7 @@ function createRequestState(): RequestState {
     resources: { id: 0, controller: null },
     artifact: { id: 0, controller: null },
     agent: { id: 0, controller: null },
+    "agent-refresh": { id: 0, controller: null },
     literature: { id: 0, controller: null },
     direction: { id: 0, controller: null },
     "paper-card": { id: 0, controller: null },

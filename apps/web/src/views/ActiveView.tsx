@@ -223,7 +223,7 @@ export function ActiveView({
             directionPaperId={directionPaperRouteId}
             directionReview={directionReview}
             artifactSummaries={artifactSummaries}
-            isGenerating={paperCardBusy}
+            isGenerating={paperCardBusy && (!paperCardFeedback || paperCardFeedback.paperId === readerPaperId)}
             onGenerate={onGeneratePaperCard}
             onInputChange={onPaperCardInputChange}
             onPdfUpload={onPaperPdfUpload}

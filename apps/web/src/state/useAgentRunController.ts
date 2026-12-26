@@ -232,6 +232,11 @@ export function useAgentRunController({
       ) {
         return;
       }
+      if (plan.project_id !== projectId || plan.artifact?.project_id !== projectId ||
+          plan.task.trim() !== agentTask.trim() || plan.status !== "planned") {
+        setApiMessage("返回计划与当前项目或任务不一致，请重新生成计划。");
+        return;
+      }
       setAgentPlan(plan);
       selectedRun(projectId, plan);
       setAgentRunStatus(null);
@@ -249,7 +254,7 @@ export function useAgentRunController({
         );
       }
     } finally {
-      setAgentBusy(false);
+      if (guard.isCurrent()) setAgentBusy(false);
       guard.finish();
     }
   }

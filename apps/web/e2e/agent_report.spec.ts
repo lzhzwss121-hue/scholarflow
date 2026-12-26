@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { expect, test, type Page } from "@playwright/test";
 
 const timestamp = "2026-07-02T00:00:00+00:00";
@@ -39,16 +40,24 @@ const running = {
   summary_metrics: {}, run_status_summary: "saving draft", completed_at: null, steps: plan.steps,
 };
 
-async function prepare(page: Page, execute: object) {
-  const planArtifact = { ...artifact, id: base.plan_artifact_id, title: "plan.md", content_json: "" };
+async function prepare(page: Page, execute: object, options: { planProject?: string; otherProject?: typeof project } = {}) {
+  const planArtifact = {
+    ...artifact, id: base.plan_artifact_id, title: "plan.md", content_json: "",
+    project_id: options.planProject ?? project.id,
+  };
   const unrelated = { ...artifact, id: "foreign", title: "agent_run_previous.md" };
   let executions = 0;
   await page.route("**/health", route => route.fulfill({ json: { status: "ok" } }));
-  await page.route("**/projects", route => route.fulfill({ json: [project] }));
-  await page.route("**/projects/*/**", route => route.fulfill({
+  await page.route("**/projects", route => route.fulfill({ json: options.otherProject ? [project, options.otherProject] : [project] }));
+  await page.route(`**/projects/${project.id}/**`, route => route.fulfill({
     json: route.request().url().endsWith("/latest") ? null
       : route.request().url().endsWith("/artifacts/summary") ? [unrelated] : [],
   }));
+  if (options.otherProject) {
+    await page.route(`**/projects/${options.otherProject.id}/**`, route => route.fulfill({
+      json: route.request().url().endsWith("/latest") ? null : [],
+    }));
+  }
   await page.route("**/artifacts/foreign", route => route.fulfill({ json: unrelated }));
   await page.route("**/agent/plan", route => {
     const task = route.request().postDataJSON().task;
@@ -63,9 +72,47 @@ async function prepare(page: Page, execute: object) {
   await page.goto("/#dashboard");
   const panel = page.locator(".agent-run-panel");
   await panel.getByRole("button", { name: "生成计划", exact: true }).click();
-  await panel.getByRole("button", { name: "确认执行", exact: true }).click();
+  if (!options.planProject) await panel.getByRole("button", { name: "确认执行", exact: true }).click();
   return { panel, executions: () => executions };
 }
+
+test("a plan artifact from a different project cannot be confirmed or restored", async ({ page }) => {
+  const { panel, executions } = await prepare(page, terminal, { planProject: "unrelated_project" });
+  await expect(panel.getByRole("button", { name: "生成计划", exact: true })).toBeEnabled();
+  await expect(panel.getByRole("button", { name: "确认执行", exact: true })).toBeDisabled();
+  await expect(panel.locator(".desk-run-id")).toHaveCount(0);
+  expect(await page.evaluate(id => sessionStorage.getItem("scholarflow.agentRun:" + id), project.id)).toBeNull();
+  expect(executions()).toBe(0);
+});
+
+test("late polling from a former project cannot expose its task, report or budget", async ({ page }) => {
+  const other = { ...project, id: "second_project", active_session_id: "second_session", title: "Other project" };
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  let arrived!: () => void;
+  const pollStarted = new Promise<void>(resolve => { arrived = resolve; });
+  await page.route(`**/agent/runs/${runId}`, async route => {
+    arrived();
+    await pending;
+    await route.fulfill({ json: terminal });
+  });
+  const { panel } = await prepare(page, running, { otherProject: other });
+  await pollStarted;
+  await expect(panel.getByTestId("agent-report")).toContainText("草稿");
+  await expect(panel.getByRole("button", { name: "下载最终报告" })).toHaveCount(0);
+  await page.getByRole("combobox", { name: "项目", exact: true }).selectOption(other.id);
+  await expect(page.getByRole("heading", { name: other.title })).toBeVisible();
+  const task = panel.getByRole("textbox", { name: "任务" });
+  await task.fill("独立任务 B");
+  finish();
+  await page.getByRole("button", { name: /研究轨迹/ }).click();
+  await expect(page.locator(".workflow-inspector")).not.toContainText(/report_id|report\.md/);
+  await page.keyboard.press("Escape");
+  await expect(panel.getByRole("button", { name: "确认执行", exact: true })).toBeDisabled();
+  await expect(panel.getByLabel("执行预算")).toHaveCount(0);
+  await expect(panel.getByTestId("agent-report")).toHaveCount(0);
+  await expect(task).toHaveValue("独立任务 B");
+});
 
 test("partial run keeps its own report, not-run steps, terminal scroll and status on reload", async ({ page }) => {
   let polls = 0;
@@ -86,9 +133,15 @@ test("partial run keeps its own report, not-run steps, terminal scroll and statu
   for (const count of [1, 2]) {
     if (count === 2) await page.reload();
     await expect(panel.locator(".run-status.partial")).toBeVisible();
+    if (count === 1) {
+      const after = await main.evaluate(el => el.scrollTop);
+      console.log("Agent terminal poll: scrollTop", top, "->", after);
+      expect(after).toBeGreaterThanOrEqual(top - 20);
+    }
     await expect(panel.getByTestId("agent-report")).toHaveText("最终报告：report.md");
     await expect(panel.getByTestId("agent-evidence")).toContainText("no_reliable_hit");
     await expect(panel.getByLabel("检索与决策记录")).toContainText("未记录决策来源");
+    await expect(panel.getByLabel("执行预算")).toHaveText("未记录执行预算");
     await expect(panel.getByTestId("agent-experiment")).toContainText("未执行");
     const intermediateFiles = panel.getByTestId("agent-intermediate");
     await intermediateFiles.locator("summary").click();
@@ -122,6 +175,7 @@ test("unbound or contradictory historical artifacts cannot stand in for a final 
     const { panel } = await prepare(page, { ...terminal, ...patch });
     await expect(panel.getByTestId("agent-report")).toContainText("未知");
     await expect(panel.getByTestId("agent-report")).not.toContainText("report.md");
+    await expect(panel.getByRole("button", { name: "下载最终报告" })).toHaveCount(0);
     await page.unrouteAll();
     await page.evaluate(() => window.sessionStorage.clear());
     await page.goto("about:blank");
@@ -174,6 +228,7 @@ test("an older in-flight status cannot overwrite cancellation or restart polling
   await page.waitForTimeout(1700);
   await expect(panel.locator(".run-status.cancelled")).toBeVisible();
   await expect(panel.getByTestId("agent-report")).toContainText("未生成");
+  await expect(panel.getByRole("button", { name: "下载最终报告" })).toHaveCount(0);
   expect(polls).toBe(1);
 });
 
@@ -262,6 +317,69 @@ const modelRun = {
   search_history: [firstAttempt, supplement], plan_revisions: [revision],
   stop_reason: "已完成授权步骤",
 };
+
+test("budget and download come from the selected public snapshot, including after reload", async ({ page }) => {
+  const budget_usage = {
+    steps_executed: 3, max_steps: 8, model_calls: 4, max_model_calls: 9, plan_revision_count: 1,
+    max_replans: 2, runtime_seconds_used: 4.025, max_runtime_seconds: 120,
+    estimated_cost_usd: 0.005, max_cost_usd: 0.02,
+  };
+  const content_markdown = "# Partial report\n\n原文保留，包括尾部换行。\n";
+  const result = {
+    ...modelRun, budget_usage, artifact: {
+      ...artifact, content_markdown,
+      content_json: JSON.stringify({ ...report, bounded_agent: { trace: ["unpublished trace"], model_calls: 712 } }),
+    },
+  };
+  await page.route(`**/agent/runs/${runId}`, route => route.fulfill({ json: result }));
+  const { panel, executions } = await prepare(page, result);
+  for (const reload of [false, true]) {
+    if (reload) {
+      await page.setViewportSize({ width: 320, height: 720 });
+      await page.reload();
+    }
+    const budget = panel.getByLabel("执行预算");
+    await expect(budget).toContainText("工具 3 / 8");
+    await expect(budget).toContainText("模型调用 4 / 9");
+    await expect(budget).toContainText("计划修订 1 / 2");
+    await expect(budget).toContainText("用时 4.025 / 120 秒");
+    await expect(budget).toContainText("预估费用 0.005 / 0.02 美元");
+    await expect(panel).not.toContainText("unpublished trace");
+    await expect(budget).not.toContainText("712");
+    await page.getByRole("button", { name: /研究轨迹/ }).click();
+    const drawer = page.locator(".workflow-inspector");
+    await expect(drawer.getByLabel("执行预算")).toContainText("工具 3 / 8");
+    await expect(drawer.getByLabel("第 2 次检索")).toContainText("新增覆盖：SSIM");
+    await expect(drawer.getByLabel("第 2 次检索")).toContainText("修订 1：已采纳，已应用，首步已执行");
+    await expect(drawer).toContainText("停止原因：已完成授权步骤");
+    await expect(drawer).not.toContainText("unpublished trace");
+    for (const region of [panel, drawer]) {
+      expect(await region.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+    }
+    const downloaded = page.waitForEvent("download");
+    await drawer.getByRole("button", { name: "下载最终报告", exact: true }).click();
+    const file = await downloaded;
+    expect(file.suggestedFilename()).toBe("report.md");
+    expect(await readFile(await file.path(), "utf8")).toBe(content_markdown);
+    await page.keyboard.press("Escape");
+  }
+  expect(executions()).toBe(1);
+});
+
+test("local zero budget use is distinct from no cost limit and a missing report", async ({ page }) => {
+  const { panel } = await prepare(page, {
+    ...terminal, report_status: "missing", artifact: null, result_artifact_id: null,
+    budget_usage: {
+      steps_executed: 0, max_steps: 3, model_calls: 0, max_model_calls: 2, plan_revision_count: 0,
+      max_replans: 0, runtime_seconds_used: 0, max_runtime_seconds: 20, estimated_cost_usd: 0, max_cost_usd: null,
+    },
+  });
+  const budget = panel.getByLabel("执行预算");
+  await expect(budget).toContainText("计划修订 0 / 0");
+  await expect(budget).toContainText("模型调用 0 / 2");
+  await expect(budget).not.toContainText(/美元|null|undefined|NaN/);
+  await expect(panel.getByRole("button", { name: "下载最终报告" })).toHaveCount(0);
+});
 
 test("search rounds show the actual change, gain, revision and stop on execute and reload", async ({ page }) => {
   await page.route(`**/agent/runs/${runId}`, route => route.fulfill({ json: modelRun }));

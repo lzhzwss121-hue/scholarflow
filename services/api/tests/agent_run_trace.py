@@ -150,6 +150,10 @@ def _check_relations(fixture, result):
     fixture.assertEqual(status["result_artifact_id"], row["result_artifact_id"])
     if status["report_status"] == "final":
         report = artifacts[row["result_artifact_id"]]
+        if budget := status.get("budget_usage"):
+            seconds = plan["bounded_agent"]["runtime_seconds_used"]
+            fixture.assertEqual(budget["runtime_seconds_used"], seconds)
+            fixture.assertIn(f"用时 {seconds} / {budget['max_runtime_seconds']} 秒", report["content_markdown"])
         fixture.assertEqual(report["content_markdown"], status["artifact"]["content_markdown"])
         fixture.assertEqual(json.loads(report["content_json"])["plan"], plan)
     else:
@@ -200,6 +204,8 @@ def _normalize_time(value):
                 pass
             else:
                 return json.dumps(_normalize_time(decoded), ensure_ascii=False, sort_keys=True)
+        # The measured duration now appears in the report too. Keep its limit and all counters.
+        value = re.sub(r"(?<= · 用时 )\d+(?:\.\d+)?(?= / \d+ 秒)", "<seconds>", value)
         return re.sub(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:\+00:00|Z)", "<timestamp>", value)
     return value
 

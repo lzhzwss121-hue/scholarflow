@@ -3,9 +3,11 @@ from __future__ import annotations
 import json
 import os
 import signal
+import sqlite3
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import urlparse
 
 
@@ -180,6 +182,18 @@ def serve_worker() -> None:
 
 
 def main() -> None:
+    if len(sys.argv) == 4 and sys.argv[1] == "report":
+        uri = Path(sys.argv[2]).resolve().as_uri() + "?mode=ro"
+        with sqlite3.connect(uri, uri=True) as connection:
+            connection.row_factory = sqlite3.Row
+            row = connection.execute(
+                """SELECT r.project_id, r.status, r.result_artifact_id, a.content_markdown
+                   FROM agent_runs r JOIN artifacts a ON a.id=r.result_artifact_id AND a.project_id=r.project_id
+                   WHERE r.id=?""",
+                (sys.argv[3],),
+            ).fetchone()
+            print(json.dumps(dict(row)))
+        return
     if len(sys.argv) != 2 or sys.argv[1] not in {"api", "worker"}:
         raise SystemExit("usage: real_backend_harness.py api|worker")
     if sys.argv[1] == "api":

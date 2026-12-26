@@ -14,6 +14,8 @@ import type {
   ApiRagSearchHit,
 } from "@scholarflow/schemas";
 import { ConceptCoverage, searchTerms, searchText } from "./SearchDiagnostics";
+import { formatFullTextSource } from "./RagSource";
+import "./RagAnswerPanel.css";
 
 export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null }) {
   if (!result) {
@@ -214,7 +216,7 @@ export function RagAnswerPanel({ result }: { result: ApiRagAnswerResponse | null
 
 function hasConflictingEvidence(result: ApiRagAnswerResponse) {
   return Boolean(result.quality_assessment?.dimensions?.conflict ||
-    result.citation_validation.conflicting_claim_ids?.length);
+    result.citation_validation?.conflicting_claim_ids?.length);
 }
 
 function RagQualityPanel({ result }: { result: ApiRagAnswerResponse }) {
@@ -227,7 +229,7 @@ function RagQualityPanel({ result }: { result: ApiRagAnswerResponse }) {
     ["主张忠实性", formatDimension(dimensions?.faithfulness)],
     ["问题覆盖", formatDimension(dimensions?.coverage)],
     ["事实正确性", dimensions?.correctness === "correct" ? "正确" :
-      dimensions?.correctness === "incorrect" ? "错误" : "未知"],
+      dimensions?.correctness === "incorrect" ? "错误" : "未评估"],
   ];
   const dimensionGrid = (
     <div className="rag-quality-metrics" aria-label="rag answer dimensions">
@@ -397,13 +399,22 @@ function CitationEvidenceCard({
   isUsed: boolean;
 }) {
   const pageLabel =
-    citation.page_start === null
+    citation.page_start == null
       ? "页码未知"
-      : citation.page_start === citation.page_end
+      : citation.page_end == null || citation.page_start === citation.page_end
         ? `p.${citation.page_start}`
         : `pp.${citation.page_start}-${citation.page_end}`;
-  const matchStrength = citation.match_strength || inferMatchStrength(citation);
+  const matchStrength = citation.match_strength;
   const matchedTerms = searchTerms(citation.matched_query_terms);
+  const source = [
+    formatFullTextSource(citation.source_origin || citation.source),
+    citation.arxiv_id && `arXiv ${citation.arxiv_id}`,
+    !/v\d+$/i.test(citation.arxiv_id ?? "") && "论文版本未记录",
+    citation.doi && `DOI ${citation.doi}`,
+    citation.openalex_id && `OpenAlex ${citation.openalex_id}`,
+    citation.parser_version && citation.parser_version !== "legacy.unknown"
+      ? `解析器 ${citation.parser_version}` : "解析器版本未记录",
+  ].filter(Boolean).join(" · ");
   return (
     <article
       className="rag-evidence-card"
@@ -416,16 +427,19 @@ function CitationEvidenceCard({
         <span>{isUsed ? "已引用" : "候选证据"}</span>
         <span data-match-strength={matchStrength}>{formatMatchStrength(matchStrength)}</span>
         <span>{formatEvidenceLevel(citation.evidence_level)}</span>
+        {citation.evidence_level === "full_text" && citation.evidence_verified !== true && (
+          <span>{citation.evidence_verified === false ? "全文未验证" : "未记录全文验证状态"}</span>
+        )}
         <span>{citation.section || "section unknown"}</span>
         <span>{pageLabel}</span>
       </div>
       <h4>{citation.paper_title}</h4>
+      <small className="rag-source-origin">{source}</small>
       <p>{markedQuote(citation.text, ranges)}</p>
       <details className="rag-match-details">
         <summary>为什么命中这段证据</summary>
         <p>
-          {citation.match_explanation ||
-            `覆盖 ${Math.round((citation.anchor_coverage ?? 0) * 100)}% 的问题锚点；混合分 ${citation.hybrid_score.toFixed(2)}。`}
+          {citation.match_explanation || "未记录命中说明。"}
         </p>
         <div className="rag-match-term-list" aria-label="matched query anchors">
           {matchedTerms.length ? (
@@ -437,19 +451,19 @@ function CitationEvidenceCard({
         <dl>
           <div>
             <dt>关键词</dt>
-            <dd>{citation.lexical_score.toFixed(2)}</dd>
+            <dd>{formatQualityMetric(citation.lexical_score, "score")}</dd>
           </div>
           <div>
             <dt>向量</dt>
-            <dd>{citation.vector_score.toFixed(2)}</dd>
+            <dd>{formatQualityMetric(citation.vector_score, "score")}</dd>
           </div>
           <div>
             <dt>混合</dt>
-            <dd>{citation.hybrid_score.toFixed(2)}</dd>
+            <dd>{formatQualityMetric(citation.hybrid_score, "score")}</dd>
           </div>
           <div>
             <dt>检索锚点覆盖</dt>
-            <dd>{Math.round((citation.anchor_coverage ?? 0) * 100)}%</dd>
+            <dd>{formatDimension(citation.anchor_coverage)}</dd>
           </div>
         </dl>
       </details>
@@ -550,13 +564,21 @@ function formatRagFacet(facet: string) {
 }
 
 function AnswerBoundaries({ result }: { result: ApiRagAnswerResponse }) {
-  if (!result.unanswered_parts.length && !result.limitations.length) {
+  const conflictIds = new Set(result.citation_validation?.conflicting_claim_ids);
+  const numbers = result.claims.flatMap((claim, index) =>
+    conflictIds.has(claim.id) ? [String(index + 1).padStart(2, "0")] : [],
+  );
+  const conflicts = hasConflictingEvidence(result)
+    ? [numbers.length ? `冲突主张：${numbers.join("、")}，请对照各自的原文与实验条件。` : "当前证据不一致，未记录可定位的冲突主张编号。"]
+    : [];
+  if (!result.unanswered_parts.length && !result.limitations.length && !conflicts.length) {
     return null;
   }
   return (
     <div className="rag-boundary-grid">
       <BoundaryList title="当前仍不能回答" items={result.unanswered_parts} />
       <BoundaryList title="证据与生成边界" items={result.limitations} />
+      <BoundaryList title="证据冲突" items={conflicts} />
     </div>
   );
 }
@@ -595,7 +617,7 @@ function WarningList({ title, items }: { title: string; items: string[] }) {
 
 function focusCitation(citationId: string) {
   const target = document.getElementById(citationDomId(citationId));
-  target?.scrollIntoView({ behavior: "smooth", block: "center" });
+  target?.scrollIntoView({ block: "center" });
   target?.focus({ preventScroll: true });
 }
 
@@ -673,22 +695,6 @@ function formatClaimVerificationMethod(
   return "规则检查";
 }
 
-function inferMatchStrength(
-  citation: ApiRagSearchHit,
-): ApiRagSearchHit["match_strength"] {
-  if (
-    (citation.matched_query_terms?.length ?? 0) > 0 &&
-    citation.anchor_coverage >= 0.6 &&
-    citation.hybrid_score >= 0.35
-  ) {
-    return "strong";
-  }
-  if (citation.anchor_coverage >= 0.3 || citation.hybrid_score >= 0.55) {
-    return "moderate";
-  }
-  return "borderline";
-}
-
 function formatMatchStrength(strength: ApiRagSearchHit["match_strength"]) {
   if (strength === "strong") {
     return "强命中";
@@ -696,7 +702,7 @@ function formatMatchStrength(strength: ApiRagSearchHit["match_strength"]) {
   if (strength === "moderate") {
     return "中等命中";
   }
-  return "门槛命中";
+  return strength === "borderline" ? "门槛命中" : "未记录命中强度";
 }
 
 function formatQualityMetric(value: number | undefined, kind: "ratio" | "score") {

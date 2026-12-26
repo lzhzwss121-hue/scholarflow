@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from scholarflow_api.agent_core import BOUNDED_AGENT_LABEL, ToolContext, render_execution_markdown
+from scholarflow_api.services.agent_search_attempts import audit_projection
 
 
 REPORT_FIELDS = (
@@ -80,6 +81,31 @@ def resolve_report(connection: Any, run: dict, plan: dict) -> tuple[str, dict | 
     return ("missing" if status == "missing" else "unknown"), None
 
 
+def _audit_markdown(plan: dict) -> str:
+    audit = audit_projection(plan)
+    budget = audit["budget_usage"]
+    rows = ["## 执行记录", f"决策模式：{audit['action_mode']}"]
+    if budget is not None:
+        rows.append(
+            f"工具 {budget.steps_executed} / {budget.max_steps} · 模型调用 {budget.model_calls} / {budget.max_model_calls}"
+            f" · 计划修订 {budget.plan_revision_count} / {budget.max_replans}"
+            f" · 用时 {budget.runtime_seconds_used} / {budget.max_runtime_seconds} 秒"
+        )
+        if budget.max_cost_usd is not None:
+            used = budget.estimated_cost_usd if budget.estimated_cost_usd is not None else "未记录"
+            rows.append(f"预估费用 {used} / {budget.max_cost_usd} USD")
+        elif budget.estimated_cost_usd:
+            rows.append(f"预估费用 {budget.estimated_cost_usd} USD")
+    for revision in audit["plan_revisions"]:
+        result = ("未采纳" if not revision["accepted"] else "已采纳，未应用" if not revision["applied"]
+                  else "已应用，首步已执行" if revision["executed"] else "已应用，首步未执行")
+        reasons = "、".join(revision["reasons"])
+        rows.append(f"修订 `{revision['revision_id']}`：{result}" + (f"（{reasons}）" if reasons else ""))
+    if audit["stop_reason"]:
+        rows.append("停止原因：" + audit["stop_reason"])
+    return "\n\n".join(rows)
+
+
 def publish_report(connection: Any, draft: dict, context: ToolContext, status: str) -> None:
     """Called inside the same transaction as the terminal plan and timeline."""
     plan = context.plan
@@ -95,6 +121,7 @@ def publish_report(connection: Any, draft: dict, context: ToolContext, status: s
     markdown = render_execution_markdown(
         context.task, context.project, plan, context.papers, plan["tool_outputs"], context.artifacts,
     )
+    markdown += "\n\n" + _audit_markdown(plan)
     cursor = connection.execute(
         """UPDATE artifacts SET content_markdown = ?, content_json = ?, diff = ?, updated_at = ?
            WHERE id = ? AND project_id = ? AND content_json = ?""",

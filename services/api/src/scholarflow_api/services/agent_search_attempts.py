@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from scholarflow_api.agent_core import ToolContext, ToolResult
 from scholarflow_api.agent_search_scope import search_arguments, search_constraints, search_facts
+from scholarflow_api.schemas import AgentBudgetUsage
 
 
 SEARCH = "literature_search"
@@ -206,6 +207,7 @@ def audit_projection(plan: dict) -> dict:
             "reasons": validation.get("reasons") or [],
         })
     return {
+        "budget_usage": AgentBudgetUsage.from_state(state),
         "action_mode": state.get("action_mode", "unknown"),
         "search_history": state.get("search_history", []),
         "plan_revisions": revisions, "stop_reason": state.get("stop_reason", ""),

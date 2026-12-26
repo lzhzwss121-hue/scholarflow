@@ -1,0 +1,32 @@
+.agent-budget,
+.agent-final-report {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  padding-block: 5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-budget > strong {
+  flex: 1 0 100%;
+}
+
+.agent-final-report {
+  border-top: 1px solid var(--sf-border);
+  margin-top: 4px;
+}
+
+.agent-final-report > button {
+  min-height: 44px;
+  color: var(--sf-action);
+}
+
+.workflow-inspector .agent-search-history {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding-block: 15px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--sf-ink-muted);
+}

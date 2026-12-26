@@ -65,6 +65,7 @@ import {
 import { RagAnswerPanel } from "../components/RagAnswerPanel";
 import { isRetrievalWarning } from "../apiClient";
 import { executionLabel, independentCount } from "../lib/decisionState";
+import "./decision-workspace.css";
 import { ExecutionConditionsForm } from "./ExecutionConditionsForm";
 import {
   normalizeEvidencePack,
@@ -121,6 +122,7 @@ export function ExperimentPlannerView({
   const goalConstraints = buildGoalConstraintDisplay(plan?.goal_alignment);
   const readinessItems = buildReadinessDisplay(plan?.readiness_checks, plan?.execution_details);
   const workCount = independentCount(decision?.evidence_quality?.independent_work_count);
+  const recordCount = independentCount(decision?.evidence_quality?.paper_record_count);
   const conflictCount = independentCount(decision?.evidence_quality?.conflicted_gap_group_count);
   const experimentNotice = decisionEvidenceBoundary
     ? {
@@ -149,7 +151,7 @@ export function ExperimentPlannerView({
         : null;
 
   return (
-    <div className="view-stack">
+    <div className="view-stack decision-workspace">
       <section className="decision-panel" aria-label="experiment plan generator">
         <div className="decision-header">
           <div>
@@ -241,7 +243,10 @@ export function ExperimentPlannerView({
               </header>
               <dl>
                 <ExperimentField label="锚点论文" value={plan.anchor_paper_title} />
-                <ExperimentField label="缺口证据" value={`独立作品 ${workCount ?? "待核对"} · 冲突证据 ${conflictCount === undefined ? "待核对" : conflictCount + " 组"}`} />
+                <ExperimentField
+                  label="缺口证据"
+                  value={`论文记录 ${recordCount ?? "待核对"} · 独立作品 ${workCount ?? "待核对"} · 冲突证据 ${conflictCount === undefined ? "待核对" : conflictCount + " 组"}`}
+                />
                 <ExperimentField label="数据集" value={plan.dataset} />
                 <ExperimentField label="对比基线" value={plan.baseline} />
                 <ExperimentField label="评估指标" value={plan.metrics.join("、")} />
@@ -439,7 +444,7 @@ function buildGoalConstraintDisplay(alignment: Record<string, unknown> | undefin
         const matched = readStringList(group.matched_values ?? group.satisfied_by);
         const rawStatus = String(group.status ?? "");
         const statusTone: ExperimentStatusTone =
-          rawStatus === "ready" || (matched.length > 0 && operator === "any_of")
+          rawStatus === "ready"
             ? "ready"
             : rawStatus === "blocked" || rawStatus === "preferred_missing"
               ? "blocked"
@@ -449,7 +454,10 @@ function buildGoalConstraintDisplay(alignment: Record<string, unknown> | undefin
         const requirementLabel = requirement === "preferred" ? "偏好约束" : "必需约束";
         return [
           {
-            detail: matched.length ? `已命中：${matched.join("、")}` : "尚未命中",
+            detail: [
+              statusTone === "ready" ? "已满足" : statusTone === "blocked" ? "未满足" : "待核对",
+              matched.length ? `已命中：${matched.join("、")}` : "未记录命中项",
+            ].join(" · "),
             label: `${requirementLabel} · ${operatorLabel}`,
             statusTone,
             terms,

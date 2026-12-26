@@ -1,4 +1,4 @@
-import { type ReactNode, type Ref, useEffect, useRef, useState } from "react";
+import { type ReactNode, type Ref, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlertTriangle,
   BookOpenText,
@@ -35,6 +35,7 @@ import {
   summarizeWorkflowNotice,
 } from "./shared/ProductViewRuntime";
 import { navIcons } from "./shared/navigation";
+import { AgentSearchHistory } from "../components/AgentSearchHistory";
 
 export function WorkflowShell({
   activeView,
@@ -59,6 +60,11 @@ export function WorkflowShell({
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const traceTrigger = useRef<HTMLButtonElement>(null);
   const traceClose = useRef<HTMLButtonElement>(null);
+  const railClose = useRef<HTMLButtonElement>(null);
+  const railTrigger = useRef<HTMLButtonElement>(null);
+  const lastDrawer = useRef<"trace" | "rail" | null>(null);
+  const [narrow, setNarrow] = useState(() => window.innerWidth <= 860);
+  const drawer = inspectorOpen ? "trace" : narrow && sidebarOpen ? "rail" : null;
   const dashboard = activeView === "dashboard";
   const verifiedReaderCard =
     activeView === "paper-reader" &&
@@ -85,30 +91,45 @@ export function WorkflowShell({
     viewModel.directionReview?.relevant_read_count ?? viewModel.directionReview?.round_read_count ?? 0;
 
   useEffect(() => {
+    const breakpoint = window.matchMedia("(max-width: 860px)");
     function handleResize() {
-      if (window.innerWidth <= 860) {
-        setSidebarOpen(false);
-      }
+      setNarrow(breakpoint.matches);
+      if (breakpoint.matches) setSidebarOpen(false);
     }
-
-    window.addEventListener("resize", handleResize);
-    return () => window.removeEventListener("resize", handleResize);
+    breakpoint.addEventListener("change", handleResize);
+    return () => breakpoint.removeEventListener("change", handleResize);
   }, []);
 
-  useEffect(() => {
-    if (inspectorOpen) traceClose.current?.focus({ preventScroll: true });
+  useLayoutEffect(() => {
+    const previous = lastDrawer.current;
+    lastDrawer.current = drawer;
+    if (!drawer) {
+      const trigger = previous === "trace" ? traceTrigger : previous === "rail" ? railTrigger : null;
+      trigger?.current?.focus({ preventScroll: true });
+      return;
+    }
+    const close = drawer === "trace" ? traceClose.current : railClose.current;
+    const panel = close?.closest("aside");
+    close?.focus({ preventScroll: true });
     function onKeyDown(event: KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (inspectorOpen) {
-        setInspectorOpen(false);
-        traceTrigger.current?.focus({ preventScroll: true });
-      } else if (window.innerWidth <= 860) {
-        setSidebarOpen(false);
+      if (event.defaultPrevented) return;
+      if (event.key === "Escape") {
+        if (drawer === "trace") setInspectorOpen(false);
+        else setSidebarOpen(false);
+      } else if (event.key === "Tab" && panel) {
+        const items = Array.from(panel.querySelectorAll<HTMLElement>(
+          "button:enabled, select:enabled, a[href], summary, [tabindex='0']",
+        )).filter(item => item.getClientRects().length > 0);
+        const first = items[0], last = items[items.length - 1];
+        if (document.activeElement === (event.shiftKey ? first : last)) {
+          event.preventDefault();
+          (event.shiftKey ? last : first)?.focus();
+        }
       }
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [inspectorOpen]);
+  }, [drawer]);
 
   function selectView(view: ViewId) {
     onSelectView(view);
@@ -119,7 +140,8 @@ export function WorkflowShell({
 
   return (
     <div className={`workflow-shell ${sidebarOpen ? "sidebar-open" : "sidebar-collapsed"} ${inspectorOpen ? "inspector-open" : ""}`}>
-      <aside className="workflow-rail" aria-label="workflow steps" aria-hidden={!sidebarOpen}>
+      <aside className="workflow-rail" id="workflow-rail" aria-label="workflow steps" aria-hidden={!sidebarOpen}
+        {...(!sidebarOpen || inspectorOpen ? { inert: "" } : {})}>
         <div className="workflow-brand-row">
           <button className="workflow-brand" title="返回研究工作台" type="button" onClick={() => selectView("dashboard")}>
             <span className="desk-mark" aria-hidden="true"><BookOpenText size={21} /></span>
@@ -130,6 +152,7 @@ export function WorkflowShell({
           </button>
           <button
             aria-label="折叠工作流侧栏"
+            ref={railClose}
             className="workflow-shell-icon-button workflow-collapse-button"
             type="button"
             onClick={() => setSidebarOpen(false)}
@@ -224,12 +247,14 @@ export function WorkflowShell({
         </footer>
       </aside>
 
-      <main className="workflow-main" aria-label={ariaLabel} ref={mainRef}>
+      <main className="workflow-main" aria-label={ariaLabel} ref={mainRef} {...(drawer ? { inert: "" } : {})}>
         <header className="workflow-header">
           <div className="workflow-header-copy">
             {!sidebarOpen ? (
               <button
                 aria-label="展开工作流侧栏"
+                ref={railTrigger}
+                aria-controls="workflow-rail"
                 className="workflow-shell-icon-button workflow-open-sidebar-button"
                 type="button"
                 onClick={() => setSidebarOpen(true)}
@@ -261,6 +286,7 @@ export function WorkflowShell({
             )}
             <button
               ref={traceTrigger}
+              aria-controls="workflow-inspector"
               aria-expanded={inspectorOpen}
               className="secondary-command compact workflow-trace-button"
               type="button"
@@ -291,6 +317,7 @@ export function WorkflowShell({
         <button
           aria-label="关闭研究轨迹"
           className="workflow-drawer-backdrop"
+          tabIndex={-1}
           type="button"
           onClick={() => setInspectorOpen(false)}
         />
@@ -300,12 +327,13 @@ export function WorkflowShell({
         <button
           aria-label="关闭工作流侧栏"
           className="workflow-sidebar-backdrop"
+          tabIndex={-1}
           type="button"
           onClick={() => setSidebarOpen(false)}
         />
       ) : null}
 
-      <aside className="workflow-inspector" aria-label="workflow artifacts and warnings" hidden={!inspectorOpen}>
+      <aside id="workflow-inspector" className="workflow-inspector" aria-label="workflow artifacts and warnings" hidden={!inspectorOpen}>
         <header className="workflow-inspector-header">
           <div>
             <p className="section-kicker">Research trace</p>
@@ -321,6 +349,13 @@ export function WorkflowShell({
             <X size={16} />
           </button>
         </header>
+        {inspectorOpen && viewModel.agentRunStatus && viewModel.agentPlan?.project_id === viewModel.activeProject?.id &&
+          viewModel.agentRunStatus.run_id === viewModel.agentPlan?.run_id && (
+            <section className="workflow-side-section">
+              <h3>当前任务</h3>
+              <AgentSearchHistory status={viewModel.agentRunStatus} />
+            </section>
+          )}
         <WorkflowNoticeList notices={currentNotices} />
         {historicalNotices.length ? (
           <details className="workflow-history-notices">

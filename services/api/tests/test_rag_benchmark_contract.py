@@ -60,6 +60,8 @@ class RagBenchmarkContractTest(unittest.TestCase):
         self.assertIn("expert_labelled_optional", markdown)
         self.assertIn("live_external_smoke", markdown)
         self.assertIn("不代表真实科研准确率", markdown)
+        self.assertIn("无可评案例", markdown)
+        self.assertNotIn("(0/0)", markdown)
 
     def test_repository_real_paper_records_are_valid_but_explicitly_unreviewed(self) -> None:
         dataset = load_real_paper_dataset(

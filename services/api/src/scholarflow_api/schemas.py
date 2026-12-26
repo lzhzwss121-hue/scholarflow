@@ -1180,7 +1180,44 @@ class AgentRevisionSummary(BaseModel):
     reasons: list[str]
 
 
+class AgentBudgetUsage(BaseModel):
+    """Public accounting only. Unknown legacy limits must not be filled from today's environment."""
+    model_config = ConfigDict(strict=True, allow_inf_nan=False)
+
+    steps_executed: int = Field(ge=0)
+    max_steps: int = Field(gt=0)
+    model_calls: int = Field(ge=0)
+    max_model_calls: int = Field(gt=0)
+    plan_revision_count: int = Field(ge=0)
+    max_replans: int = Field(ge=0)
+    runtime_seconds_used: float = Field(ge=0)
+    max_runtime_seconds: int = Field(gt=0)
+    estimated_cost_usd: float | None = Field(default=None, ge=0)
+    max_cost_usd: float | None = Field(default=None, gt=0)
+
+    @classmethod
+    def from_state(cls, state: dict) -> AgentBudgetUsage | None:
+        limits = state.get("budgets")
+        if not isinstance(limits, dict):
+            return None
+        revisions = [state[k] for k in ("replans", "plan_revision_count") if k in state]
+        if not revisions or any(type(n) is not int or n < 0 for n in revisions):
+            return None
+        try:
+            return cls.model_validate({
+                **{key: limits.get(key) for key in cls.model_fields if key.startswith("max_")},
+                "steps_executed": state.get("steps_executed"),
+                "model_calls": state.get("model_calls"),
+                "plan_revision_count": max(revisions),
+                "runtime_seconds_used": state.get("runtime_seconds_used"),
+                "estimated_cost_usd": state.get("estimated_cost_usd"),
+            })
+        except ValueError:
+            return None
+
+
 class AgentReportBinding(BaseModel):
+    budget_usage: AgentBudgetUsage | None = None
     action_mode: Literal["model", "local", "fallback", "unknown"] = "unknown"
     search_history: list[AgentSearchAttempt] = Field(default_factory=list)
     plan_revisions: list[AgentRevisionSummary] = Field(default_factory=list)

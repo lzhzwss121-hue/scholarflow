@@ -195,11 +195,6 @@ export function AgentRunPanel({
 
 function AgentOutcome({ status }: { status: ApiAgentRunStatusResponse }) {
   const decisionMetrics = status.steps.find(step => step.tool === "research_decision")?.metrics ?? {};
-  const report = status.report_status === "final" && status.artifact
-    ? status.artifact.title
-    : status.report_status === "draft" ? "草稿，尚未定稿"
-    : status.report_status === "missing" ? "未生成"
-    : "未知，无法核对归属";
   const field = (key: string) => {
     const value = status.summary_metrics?.[key];
     if (typeof value !== "string" || !value || value === "unknown") return "未知";
@@ -209,7 +204,6 @@ function AgentOutcome({ status }: { status: ApiAgentRunStatusResponse }) {
     <div className="agent-outcome">
       <span data-testid="agent-evidence">研究证据：{field("evidence_status")}</span>
       <span data-testid="agent-experiment">实验就绪：{experimentLabel(field("experiment_status"), decisionMetrics)}</span>
-      <span data-testid="agent-report">最终报告：{report}</span>
       {status.artifact_refs?.length ? (
         <details data-testid="agent-intermediate">
           <summary>{status.report_status === "unknown" ? "历史文件（归属未核实）" : "中间产物"} · {status.artifact_refs.length}</summary>

@@ -704,6 +704,7 @@ export interface ApiAgentPlanResponse {
     artifact: ApiArtifact;
 }
 interface ApiAgentReportBinding {
+    budget_usage?: ApiSchema<"AgentBudgetUsage"> | null;
     action_mode?: ApiSchema<"AgentRunStatusResponse">["action_mode"];
     search_history?: ApiAgentSearchAttempt[];
     plan_revisions?: ApiAgentRevisionSummary[];

@@ -69,7 +69,6 @@ import {
   useDirectionReviewController,
 } from "./useDirectionReviewController";
 import {
-  fetchProjectResourceSnapshot,
   useProjectResources,
   type ProjectResourceSnapshot,
 } from "./useProjectResources";
@@ -306,7 +305,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     const guard = beginRequest("artifact");
     getArtifact(summary.id, { signal: guard.signal })
       .then((artifact) => {
-        if (!guard.isCurrent()) {
+        if (!guard.isCurrent() || artifact.project_id !== activeProjectIdRef.current || artifact.id !== summary.id) {
           return;
         }
         setProjectArtifacts((items) => upsertArtifactDetail(items, artifact));
@@ -352,6 +351,8 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
         selectedPaperId,
         memoryBusy,
         memoryResult,
+        ragBusy,
+        ragAnswer,
         decisionBusy,
         researchDecision,
         backendWorkflowSteps,
@@ -371,6 +372,8 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
       literatureErrors,
       memoryBusy,
       memoryResult,
+      ragBusy,
+      ragAnswer,
       paperCardBusy,
       paperRows,
       researchDecision,
@@ -506,6 +509,10 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
   function resetWorkflowState() {
     resetAgentRun();
     resetDirectionReview();
+    setLiteratureQuery("");
+    setDirectionInput("");
+    setMemoryTopK(5);
+    setRagTopK(5);
     setLiteratureBusy(false);
     setLiteratureErrors([]);
     setMemoryResult(null);
@@ -590,11 +597,12 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
         return;
       }
       const nextProjects = [project, ...projects.filter((item) => item.id !== project.id)];
+      cancelLongRequests(true);
       setApiStatus("online");
       setProjects(nextProjects);
       setActiveProject(project);
       activeProjectIdRef.current = project.id;
-      resetWorkflowState();
+      resetRuntimeResources();
       storeActiveProjectId(project.id);
       onSelectView("paper-table");
       setLiteratureQuery(keyword);
@@ -670,7 +678,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     const guard = beginRequest("artifact");
     try {
       const artifact = await getArtifact(artifactId, { signal: guard.signal });
-      if (!guard.isCurrent()) {
+      if (!guard.isCurrent() || artifact.project_id !== activeProjectIdRef.current || artifact.id !== artifactId) {
         return;
       }
       setLastSavedArtifact(artifact);
@@ -741,7 +749,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
       }
     } finally {
       stopProgress();
-      setLiteratureBusy(false);
+      if (guard.isCurrent()) setLiteratureBusy(false);
       guard.finish();
     }
   }
@@ -766,6 +774,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     const projectId = activeProject.id;
     const guard = beginRequest("paper-card");
     setPaperCardBusy(true);
+    if (selectedPaper) setPaperCardFeedback({ paperId: selectedPaper.id, message: "正在生成 12 段 Deep Paper Card..." });
     setApiMessage("正在生成 12 段 Deep Paper Card...");
     try {
       const result = await createProjectPaperCard(
@@ -791,7 +800,10 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
         setApiMessage(formatApiFailure(error, "生成 Deep Paper Card 失败，请确认论文属于当前项目，或粘贴足够的摘要/正文。"));
       }
     } finally {
-      setPaperCardBusy(false);
+      if (guard.isCurrent()) {
+        setPaperCardBusy(false);
+        setPaperCardFeedback(null);
+      }
       guard.finish();
     }
   }
@@ -878,7 +890,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
         reportUpload(formatApiFailure(error, "PDF 解析或 Paper Card 生成失败，请检查文件文本层与 API 日志。"));
       }
     } finally {
-      setPaperCardBusy(false);
+      if (guard.isCurrent()) setPaperCardBusy(false);
       guard.finish();
     }
   }
@@ -927,7 +939,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
       }
     } finally {
       stopProgress();
-      setMemoryBusy(false);
+      if (guard.isCurrent()) setMemoryBusy(false);
       guard.finish();
     }
   }
@@ -982,7 +994,7 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
       }
     } finally {
       stopProgress();
-      setRagBusy(false);
+      if (guard.isCurrent()) setRagBusy(false);
       guard.finish();
     }
   }
@@ -1031,16 +1043,19 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
       return false;
     } finally {
       stopProgress();
-      setDecisionBusy(false);
+      if (guard.isCurrent()) setDecisionBusy(false);
       guard.finish();
     }
   }
 
-  function cancelLongRequests() {
+  function cancelLongRequests(keepResourceRequest = false) {
     stopAgentPolling();
     stopDirectionPolling();
+    if (!keepResourceRequest) cancelRequests(["resources"]);
     cancelRequests([
-      "resources",
+      "workspace",
+      "artifact",
+      "agent-refresh",
       "literature",
       "direction",
       "paper-card",
@@ -1087,16 +1102,11 @@ export function useWorkflowController(activeView: ViewId, onSelectView: (view: V
     if (activeProjectIdRef.current !== projectId) {
       return;
     }
+    const guard = beginRequest("agent-refresh");
     try {
-      const snapshot = await fetchProjectResourceSnapshot(projectId);
-      if (activeProjectIdRef.current !== projectId) {
-        return;
-      }
-      applyProjectResources(projectId, snapshot);
-    } catch (error) {
-      if (!isAbortError(error)) {
-        setApiMessage(formatApiFailure(error, "刷新 Bounded Research Agent 进度失败，请查看 API 日志。"));
-      }
+      await loadProjectResources(projectId, guard);
+    } finally {
+      guard.finish();
     }
   }
 
@@ -1297,6 +1307,8 @@ function buildWorkflowSteps(input: {
   selectedPaperId: string;
   memoryBusy: boolean;
   memoryResult: ApiResearchMemoryQueryResponse | null;
+  ragBusy: boolean;
+  ragAnswer: ApiRagAnswerResponse | null;
   decisionBusy: boolean;
   researchDecision: ApiResearchDecisionResponse | null;
 }): WorkflowStepView[] {
@@ -1308,6 +1320,11 @@ function buildWorkflowSteps(input: {
     (input.literatureCoverage.weak_match_count ?? 0) > 0 ||
     (hasPapers && returnedCount < 5);
   const memory = input.memoryResult ? memoryEvidence(input.memoryResult) : null;
+  const rag = input.ragAnswer;
+  const ragFailed = rag?.status === "failed" || rag?.retrieval.status === "failed";
+  const ragComplete = rag?.status === "complete" && rag.answer_kind !== "no_answer" &&
+    rag.answer.trim() && rag.quality_assessment?.dimensions && !rag.quality_assessment.dimensions.conflict &&
+    !rag.citation_validation.conflicting_claim_ids?.length;
   const directionStatus = input.directionReview?.review_status ?? null;
   const directionRunActive = Boolean(
     input.directionRun && !isTerminalDirectionRunStatus(input.directionRun.status),
@@ -1409,12 +1426,13 @@ function buildWorkflowSteps(input: {
     toWorkflowStepView({
       id: "paper-memory",
       label: "Paper Memory",
-      summary: memory?.summary ?? "检索论文记忆与原文证据",
-      status: resolveStepStatus({
-        blocked: !hasProject || (!memory && !input.directionReview) || input.apiStatus === "offline" || memory?.status === "blocked",
-        running: input.memoryBusy,
-        partial: memory?.status === "partial" || memory?.status === "unknown",
-        complete: memory?.status === "complete",
+      summary: [memory?.summary, rag && ragSummary(rag)].filter(Boolean).join(" · ") || "检索论文记忆与原文证据",
+      status: ragFailed && !input.memoryBusy ? "error" : resolveStepStatus({
+        blocked: !hasProject || (!memory && !rag && !input.directionReview && !hasPapers) || input.apiStatus === "offline" ||
+          (memory?.status === "blocked" && !rag) || (rag?.status === "no_reliable_hit" && !memory),
+        running: input.memoryBusy || input.ragBusy,
+        partial: Boolean((memory && memory.status !== "complete") || (rag && !ragComplete)),
+        complete: memory?.status === "complete" || Boolean(ragComplete),
       }),
       warnings: input.memoryResult?.warnings ?? [],
       errors: [],

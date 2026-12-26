@@ -1,0 +1,22 @@
+.paper-reader-workspace .paper-reader-toc-item > svg {
+  opacity: 1;
+  color: var(--sf-action);
+}
+
+.paper-reader-section {
+  scroll-margin-block-start: 1rem;
+}
+
+.paper-reader-workspace .paper-reader-section:focus-visible,
+.pdf-upload-control:focus-within > label {
+  outline: 2px solid var(--sf-action);
+  outline-offset: 3px;
+}
+
+@media (max-width: 760px) {
+  .paper-reader-workspace .paper-reader-toc-item,
+  .paper-reader-workspace .paper-reader-section-nav button,
+  .pdf-upload-control[aria-label] > label {
+    min-height: 44px;
+  }
+}

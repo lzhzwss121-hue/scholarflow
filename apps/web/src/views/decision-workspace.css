@@ -1,0 +1,22 @@
+/* Unbroken paper titles and identifiers must not widen the reading pane. */
+.decision-workspace {
+  overflow-wrap: anywhere;
+}
+
+.decision-workspace .experiment-status-badge,
+.decision-workspace .gap-card-header .risk {
+  flex-shrink: 0;
+}
+
+.decision-workspace .validation-summary {
+  display: flex;
+  flex-wrap: wrap;
+}
+
+.decision-workspace .validation-summary :is(strong, p) {
+  flex-basis: 100%;
+}
+
+.decision-workspace .validation-summary span {
+  max-width: 100%;
+}

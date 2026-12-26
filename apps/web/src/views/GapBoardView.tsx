@@ -65,6 +65,7 @@ import {
 import { RagAnswerPanel } from "../components/RagAnswerPanel";
 import { isRetrievalWarning } from "../apiClient";
 import { executionLabel, independentCount } from "../lib/decisionState";
+import "./decision-workspace.css";
 import {
   normalizeEvidencePack,
   normalizeResearchSight,
@@ -127,7 +128,7 @@ export function GapBoardView({
   const identityWarnings = Array.isArray(evidenceQuality.identity_warnings)
     ? evidenceQuality.identity_warnings.filter((warning): warning is string => typeof warning === "string") : [];
   const groundedRecordCount = independentCount(evidenceQuality.grounded_gap_record_count);
-  const corroboratedGapCount = Number(evidenceQuality.corroborated_gap_group_count ?? 0);
+  const corroboratedGapCount = independentCount(evidenceQuality.corroborated_gap_group_count);
   const conflictedGapCount = independentCount(evidenceQuality.conflicted_gap_group_count);
   const missingConditions = Object.entries(decision?.experiment?.execution_details ?? {})
     .filter(([, field]) => !["ready", "not_required"].includes(field.status))
@@ -136,7 +137,7 @@ export function GapBoardView({
   const isConservative = Boolean(decision && (decisionStatus !== "complete" || decisionEvidenceBoundary));
 
   return (
-    <div className="view-stack">
+    <div className="view-stack decision-workspace">
       <section className="decision-panel" aria-label="research decision generator">
         <div className="decision-header">
           <div>
@@ -189,10 +190,10 @@ export function GapBoardView({
               新颖性风险：{formatRiskLevel(decision.validation.novelty_risk)}
             </span>
             <span>实施周期：{formatFeasibility(decision.validation.feasibility)}</span>
-            {recordCount !== undefined ? <span>论文记录 {recordCount}</span> : null}
+            <span>论文记录 {recordCount ?? "待核对"}</span>
             {groundedRecordCount !== undefined ? <span>可定位限制 {groundedRecordCount} 条</span> : null}
             <span>{workCount === undefined ? "独立作品数待核对" : `独立作品 ${workCount}`}</span>
-            {workCount !== undefined ? <span>独立作品全文一致 {corroboratedGapCount} 组</span> : null}
+            {workCount !== undefined ? <span>独立作品全文一致 {corroboratedGapCount === undefined ? "待核对" : `${corroboratedGapCount} 组`}</span> : null}
             <span>冲突证据 {conflictedGapCount === undefined ? "待核对" : `${conflictedGapCount} 组`}</span>
             {missingConditions.length ? <p>实验待补：{missingConditions.join("、")}。在实验计划中查看补齐方法。</p> : null}
             {identityWarnings.map(warning => <p key={warning}>{warning}</p>)}

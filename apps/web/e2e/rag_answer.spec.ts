@@ -164,6 +164,9 @@ async function mockWorkspace(
   await page.route(`**/projects/${project.id}/paper-cards`, async (route) => {
     await route.fulfill({ json: [] });
   });
+  await page.route(`**/projects/${project.id}/direction-review-runs/latest`, route =>
+    route.fulfill({ status: 404, json: { detail: "not found" } }),
+  );
   await page.route(`**/projects/${project.id}/timeline`, async (route) => {
     await route.fulfill({ json: [] });
   });
@@ -280,7 +283,7 @@ test("full-text RAG puts the answer and limits before the audit and links each q
   await expect(page.getByText("全文覆盖").locator("..").getByText("100%")).toBeVisible();
   const dimensions = page.getByLabel("rag answer dimensions");
   await expect(dimensions.locator("div")).toHaveText([
-    "主张可追溯100%", "回答相关性100%", "主张忠实性100%", "问题覆盖100%", "事实正确性未知",
+    "主张可追溯100%", "回答相关性100%", "主张忠实性100%", "问题覆盖100%", "事实正确性未评估",
   ]);
   await expect(page.getByText("自动检查不能验证论文结论、因果关系或实验可复现性。")).toBeVisible();
   await expect(page.getByText("该分数不代表结论真实。")).toBeVisible();
@@ -531,6 +534,7 @@ test("RAG separates contradiction, insufficiency, and lexical-only checks", asyn
 
   const verification = page.locator('[aria-label="rag claim verification results"]');
   await expect(verification.getByText("原文逐字匹配", { exact: true })).toBeVisible();
+  await expect(page.locator(".workflow-step", { hasText: "Paper Memory" })).toHaveAttribute("data-status", "partial", { timeout: 1500 });
   await expect(verification.getByText("存在矛盾")).toBeVisible();
   await expect(verification.getByText("证据不足")).toBeVisible();
   await expect(verification.getByText("仅通过引用格式检查", { exact: true })).toBeVisible();
@@ -560,7 +564,7 @@ test("legacy RAG artifact without verification is conservatively downgraded", as
       unanswered_parts: [],
       limitations: [],
       retrieval: retrieval(),
-      citations: [{ ...citation, project_id: undefined }],
+      citations: [{ ...citation, project_id: undefined, match_strength: undefined, page_end: undefined }],
       citation_validation: {
         available_citation_ids: [citation.citation_id],
         used_citation_ids: [citation.citation_id],
@@ -589,8 +593,56 @@ test("legacy RAG artifact without verification is conservatively downgraded", as
   await expect(assessment).toContainText("旧版评分");
   await expect(assessment).not.toContainText("证据链较强");
   await expect(assessment).not.toContainText("所有最终主张都能定位");
-  await expect(assessment).toContainText("事实正确性未知");
+  await expect(assessment).toContainText("事实正确性未评估");
+  const evidence = page.locator(".rag-evidence-card");
+  await expect(evidence).toContainText("未记录命中强度");
+  await expect(evidence).toContainText("论文版本未记录");
+  await expect(evidence).not.toContainText("undefined");
   await expect(page.getByLabel("rag retrieval explanation")).toContainText("未记录概念覆盖");
+});
+
+test("restored conflicting claims keep their numbers, version and parser without inferring evaluation", async ({ page }) => {
+  const doi = "10.0001/" + "hypothesis-testing".repeat(12);
+  const hits = ["32.4", "33.1"].map((value, i) => ({
+    ...citation, citation_id: citation.citation_id + "-" + i, text: "Set5 PSNR is " + value + " dB.",
+    paper_title: "图像超分辨率与恢复：" + "Resolution".repeat(18),
+    doi, arxiv_id: "2601.00031v" + (i + 1), parser_version: "pypdf.v1", evidence_verified: true,
+  }));
+  const claims = hits.map((hit, i) => ({
+    id: ["earlier", "later"][i], statement: hit.text, citation_ids: [hit.citation_id], evidence_level: "full_text",
+    verification: { status: "contradicted", method: "rule_based", reasons: [], citation_ids: [hit.citation_id] },
+  }));
+  const payload = {
+    schema_version: "rag_answer.v3", question: "Set5 的 PSNR 是多少？",
+    status: "partial", answer_kind: "no_answer", answer: "", claims, citations: hits,
+    citation_validation: {
+      conflicting_claim_ids: ["later", "earlier"], available_citation_ids: hits.map(hit => hit.citation_id),
+      used_citation_ids: [], rejected_citation_ids: [], rejected_claim_count: 2,
+    },
+    retrieval: retrieval(hits), limitations: [], unanswered_parts: [], warnings: [],
+  };
+  await mockWorkspace(page, [{ ...artifact, content_json: JSON.stringify(payload) }]);
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto("/#paper-memory");
+  const panel = page.getByLabel("evidence grounded rag answer");
+  await expect(panel).toBeVisible();
+  expect(await panel.locator(".rag-boundary-grid, .rag-claim-grid").allTextContents()).toEqual([
+    expect.stringContaining("冲突主张：01、02"), expect.stringContaining("存在矛盾"),
+  ]);
+  const button = panel.getByRole("button", { name: /查看证据 2/ });
+  expect((await button.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  await button.focus();
+  await page.keyboard.press("Enter");
+  const source = panel.locator(".rag-evidence-card").nth(1);
+  await expect(source).toBeFocused();
+  await expect(source).toBeInViewport();
+  await expect(source).toContainText("arXiv 2601.00031v2");
+  await expect(source).toContainText("DOI " + doi);
+  await expect(source).toContainText("解析器 pypdf.v1");
+  await expect(source).toContainText("用户上传 PDF");
+  await expect(source).toContainText("33.1 dB");
+  await expect(panel.getByLabel("rag answer dimensions")).toContainText("事实正确性未评估");
+  expect(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
 });
 
 test("restored RAG quotes highlight only the recorded Unicode range", async ({ page }) => {

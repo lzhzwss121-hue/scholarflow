@@ -212,6 +212,9 @@ async function mockReaderProject(page: Page, artifacts = [artifact]) {
   await page.route("**/projects", async (route) => {
     await route.fulfill({ json: [project] });
   });
+  await page.route(`**/projects/${project.id}/direction-review-runs/latest`, route =>
+    route.fulfill({ status: 404, json: { detail: "not found" } }),
+  );
   await page.route(`**/projects/${project.id}/papers`, async (route) => {
     await route.fulfill({ json: [paper] });
   });
@@ -491,6 +494,34 @@ test("verified translation shows both the model and original, including restored
   }
 });
 
+test("both readers indicate actual section sources, not PDF status or stale field names", async ({ page }) => {
+  const full = fullTextCardArtifact("artifact_unbound_section", "2026-07-14T02:00:00+00:00");
+  const payload = JSON.parse(full.content_json);
+  const signals = payload.card.signals.signal_evidence;
+  signals.stale = { ...signals.method, field: "stale", paper_id: "another-paper" };
+  signals.empty = { ...signals.method, field: "empty", quote: "" };
+  payload.card.sections[0] = { ...sections[0], content: "作者报告方法。", kind: "author_report", evidence_fields: ["method"] };
+  payload.card.sections[1] = { ...sections[1], content: "待验证的推断。", kind: "inference", evidence_fields: ["empty", "stale", "missing"] };
+  full.content_json = JSON.stringify(payload);
+  await mockReaderProject(page, [artifact, full]);
+  for (const url of ["/#paper-reader", `/#paper-reader/${paper.id}?from=direction-review`]) {
+    await page.goto(url);
+    const toc = page.locator(".paper-reader-toc-item");
+    await expect(toc.first().locator("svg")).toHaveCount(1);
+    await toc.nth(1).focus();
+    await page.keyboard.press("Enter");
+    await expect(toc.nth(1).locator("svg")).toHaveCount(0);
+    await expect(toc.first().locator("svg")).toHaveCSS("opacity", "1");
+    const active = page.locator("article.paper-reader-section");
+    await expect(active).toBeFocused();
+    await expect(active.locator("h3")).toBeInViewport();
+    await expect(active).toContainText("系统推断");
+    await expect(active).toContainText("本节原文未定位");
+    await expect(active).not.toContainText("PDF 全文 14 页");
+    await expect(active.getByLabel("section sources")).toHaveCount(0);
+  }
+});
+
 test("both readers retain section 6 and expose only bound sources on mobile after reload", async ({ page }) => {
   const full = fullTextCardArtifact("artifact_math", "2026-07-13T02:00:00+00:00");
   const payload = JSON.parse(full.content_json);
@@ -556,7 +587,8 @@ test("full-text paper detail exposes signal source section and page", async ({ p
   await mockReaderProject(page, [artifact, fullTextArtifact]);
   await page.goto(`/#paper-reader/${paper.id}?from=direction-review`);
 
-  await expect(page.getByText("Section 01 / 12 · PDF 全文 14 页", { exact: true })).toBeVisible();
+  await expect(page.getByText("Section 01 / 12", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("direction paper evidence summary")).toContainText("14 页");
   const signalPanel = page.locator('details[aria-label="paper evidence signals"]');
   await expect(signalPanel).toBeVisible();
   await expect(signalPanel).not.toHaveAttribute("open", "");
@@ -636,6 +668,77 @@ test("legacy repeated evidence boilerplate is centralized and the mobile reader 
   expect(readerStepLayout.scrollWidth).toBeLessThanOrEqual(readerStepLayout.clientWidth + 1);
 });
 
+const fixturePdf = { name: "fixture.pdf", mimeType: "application/pdf", buffer: Buffer.from("%PDF-1.7 fixture") };
+
+async function holdFailedUpload(page: Page) {
+  const endpoint = `**/projects/${project.id}/papers/${paper.id}/full-text`;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  let sent!: () => void;
+  const completed = new Promise<void>(resolve => { sent = resolve; });
+  await page.route(endpoint, async route => {
+    await pending;
+    await route.fulfill({ json: { full_text: { status: "parse_failed", error: "旧论文解析失败：缺少文本层。" } } });
+    sent();
+  });
+  const started = page.waitForRequest(endpoint);
+  await page.locator(".pdf-upload-control input").setInputFiles(fixturePdf);
+  const request = await started;
+  await expect(page.getByRole("status").filter({ hasText: "正在解析 PDF" })).toBeVisible();
+  return async () => {
+    release();
+    await completed;
+    await (await request.response())?.finished();
+  };
+}
+
+test("late PDF failures and progress belong only to the paper being parsed", async ({ page }) => {
+  const second = { ...paper, id: "second_paper", title: "Independent evaluation of coding agents" };
+  const review = {
+    ...directionPayload,
+    papers: [
+      directionPayload.papers[0],
+      { ...directionPayload.papers[0], paper: second, paper_id: second.id, paper_title: second.title },
+    ],
+  };
+  await mockReaderProject(page, [{ ...artifact, content_json: JSON.stringify(review) }]);
+  await page.route(`**/projects/${project.id}/papers`, route => route.fulfill({ json: [paper, second] }));
+  await page.goto(`/#paper-reader/${paper.id}?from=direction-review`);
+  const finish = await holdFailedUpload(page);
+  await page.getByRole("button", { name: "下一篇论文" }).click();
+  await expect(page.locator("#direction-paper-title")).toHaveText(second.title);
+  const panel = page.locator(".direction-paper-page");
+  await expect(panel.locator(".pdf-upload-control")).not.toContainText("正在解析");
+  await finish();
+  await expect(panel.locator(".pdf-upload-control input")).toBeEnabled();
+  await expect(panel).not.toContainText("旧论文解析失败");
+  await page.getByRole("button", { name: "上一篇论文" }).click();
+  await expect(panel.getByRole("status").filter({ hasText: "旧论文解析失败" })).toBeVisible();
+  await expect(panel.locator(".reader-evidence-level")).toContainText("摘要级证据");
+});
+
+test("switching projects discards outstanding PDF feedback", async ({ page }) => {
+  const other = { ...project, id: "second_project", active_session_id: "second_session", title: "Independent project" };
+  const second = { ...paper, project_id: other.id, id: "new_paper", title: "Another project paper" };
+  await mockReaderProject(page, []);
+  await page.route("**/projects", route => route.fulfill({ json: [project, other] }));
+  await page.route(`**/projects/${other.id}/**`, route =>
+    route.fulfill({ json: route.request().url().endsWith("/papers") ? [second] : [] }),
+  );
+  await page.route(`**/projects/${other.id}/direction-review-runs/latest`, route =>
+    route.fulfill({ status: 404, json: { detail: "not found" } }),
+  );
+  await page.goto("/#paper-reader");
+  await expect(page.locator(".reader-title-row")).toContainText(paper.title);
+  await page.locator("details.reader-supplemental-input > summary").click();
+  const finish = await holdFailedUpload(page);
+  await page.getByRole("combobox", { name: "项目", exact: true }).selectOption(other.id);
+  await expect(page.locator(".reader-title-row")).toContainText(second.title);
+  await finish();
+  await expect(page.locator(".pdf-upload-control input")).toBeEnabled();
+  await expect(page.locator(".workflow-main")).not.toContainText(/旧论文解析失败|正在解析 PDF|PDF 已解析/);
+});
+
 test("uploaded PDF immediately replaces a stale abstract card for the same paper", async ({ page }) => {
   const staleCard = {
     ...artifact,
@@ -704,15 +807,16 @@ test("uploaded PDF immediately replaces a stale abstract card for the same paper
 
   await page.goto("/#paper-reader");
   await expect(page.getByRole("heading", { name: "摘要级阅读 · Paper Card" })).toBeVisible();
-  await page.locator("details.reader-supplemental-input > summary").click();
+  const toggle = page.locator("details.reader-supplemental-input > summary");
+  await toggle.focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
   const upload = page.locator('.pdf-upload-control[aria-label="upload paper PDF"] input[type="file"]');
+  await expect(upload).toBeFocused();
+  await expect(page.locator(".pdf-upload-control label")).toHaveCSS("outline-style", "solid");
   await upload.setInputFiles({ name: "empty.pdf", mimeType: "application/pdf", buffer: Buffer.alloc(0) });
   await expect(page.getByRole("status").filter({ hasText: "PDF 必须大于 0 字节" })).toBeVisible();
-  await page.locator('.pdf-upload-control[aria-label="upload paper PDF"] input[type="file"]').setInputFiles({
-    name: "fixture.pdf",
-    mimeType: "application/pdf",
-    buffer: Buffer.from("%PDF-1.7 fixture"),
-  });
+  await upload.setInputFiles(fixturePdf);
 
   await expect(page.getByRole("heading", { name: "全文级深读 · Paper Card" })).toBeVisible();
   await expect(upload).toBeEnabled();

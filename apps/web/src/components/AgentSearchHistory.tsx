@@ -1,5 +1,7 @@
+import { Download } from "lucide-react";
 import type { ApiAgentRevisionSummary, ApiAgentRunStatusResponse, ApiAgentSearchAttempt } from "@scholarflow/schemas";
 import { searchText, searchTerms, sourceNames } from "./SearchDiagnostics";
+import "./agentHistory.css";
 
 const unavailable = "未记录或已隐藏";
 
@@ -39,11 +41,62 @@ function revisionLabel(item: ApiAgentRevisionSummary) {
   return `已采纳，已应用，${execution}`;
 }
 
-function SearchRound({ attempt, number, revision }: {
+function RunBudget({ usage }: { usage: ApiAgentRunStatusResponse["budget_usage"] }) {
+  if (!usage) return <span aria-label="执行预算">未记录执行预算</span>;
+  const cost = usage.estimated_cost_usd;
+  const limit = usage.max_cost_usd;
+  return (
+    <div className="agent-budget" role="group" aria-label="执行预算">
+      <strong>执行预算 · 已用 / 上限</strong>
+      <span>工具 {usage.steps_executed} / {usage.max_steps}</span>
+      <span>模型调用 {usage.model_calls} / {usage.max_model_calls}</span>
+      <span>计划修订 {usage.plan_revision_count} / {usage.max_replans}</span>
+      <span>用时 {usage.runtime_seconds_used} / {usage.max_runtime_seconds} 秒</span>
+      {limit != null || (cost != null && cost > 0) ? (
+        <span>预估费用 {cost ?? "未记录"}{limit != null ? ` / ${limit}` : ""} 美元</span>
+      ) : null}
+    </div>
+  );
+}
+
+function FinalReport({ status }: { status: ApiAgentRunStatusResponse }) {
+  // The controller already passed this through bindAgentReport. Only export
+  // that snapshot's Markdown, never a project-wide preview or raw plan JSON.
+  const report = status.report_status === "final" ? status.artifact : null;
+  const title = report?.title ?? (status.report_status === "draft" ? "草稿，尚未定稿"
+    : status.report_status === "missing" ? "未生成" : "未知，无法核对归属");
+  function download() {
+    if (!report?.content_markdown) return;
+    const data = new Blob([report.content_markdown], { type: "text/markdown;charset=utf-8" });
+    const anchor = document.createElement("a");
+    anchor.href = URL.createObjectURL(data);
+    anchor.download = /^[\w.-]+\.md$/i.test(report.title) ? report.title : "scholarflow-report.md";
+    anchor.click();
+    window.setTimeout(() => URL.revokeObjectURL(anchor.href), 0);
+  }
+  return (
+    <div className="agent-final-report">
+      <span data-testid="agent-report">最终报告：{title}</span>
+      {report?.content_markdown?.trim() && (
+        <button type="button" className="secondary-command" onClick={download}>
+          <Download size={15} aria-hidden="true" /> 下载最终报告
+        </button>
+      )}
+    </div>
+  );
+}
+
+function Revision({ item, number }: { item: ApiAgentRevisionSummary; number: number }) {
+  const reasons = searchTerms(item.reasons).map(reason);
+  return <span>修订 {number}：{revisionLabel(item)}{reasons.length ? `（${reasons.join("、")}）` : ""}</span>;
+}
+
+function SearchRound({ attempt, number, revisions }: {
   attempt: ApiAgentSearchAttempt;
   number: number;
-  revision: number;
+  revisions: ApiAgentRevisionSummary[];
 }) {
+  const revision = attempt.revision_id ? revisions.findIndex(item => item.revision_id === attempt.revision_id) : -1;
   const kind = attempt.kind === "initial" ? "首检" : attempt.kind === "supplement" ? "补检"
     : attempt.kind === "retry" ? "重试" : "检索";
   const completed = attempt.status === "success" || attempt.status === "partial";
@@ -56,7 +109,8 @@ function SearchRound({ attempt, number, revision }: {
   const hasCount = Number.isSafeInteger(attempt.work_count) && attempt.work_count >= 0;
   return (
     <section aria-label={`第 ${number} 次检索`} className="search-diagnostics">
-      <strong>{number}. {kind} · {label}{revision > 0 && ` · 修订 ${revision}`}</strong>
+      <strong>{number}. {kind} · {label}</strong>
+      {revision >= 0 && <Revision item={revisions[revision]} number={revision + 1} />}
       <span>{searchText(attempt.query) || unavailable}</span>
       <span>{sourceNames(attempt.sources) || "来源未知"}{hasLimit && ` · 上限 ${attempt.max_results} 篇`}</span>
       {attempt.reason && <span>{kind}原因：{reason(attempt.reason) || unavailable}</span>}
@@ -78,20 +132,19 @@ export function AgentSearchHistory({ status }: { status: ApiAgentRunStatusRespon
   return (
     <section aria-label="检索与决策记录" className="agent-search-history">
       <strong>{mode}</strong>
+      <RunBudget usage={status.budget_usage} />
       {history.length > 0 && <span>按检索轮次显示证据变化，覆盖不等于事实已核验。</span>}
       {history.map((attempt, index) => <SearchRound
         key={attempt.step_id || index}
         number={index + 1}
         attempt={attempt}
-        revision={attempt.revision_id ? revisions.findIndex(item => item.revision_id === attempt.revision_id) + 1 : 0}
+        revisions={revisions}
       />)}
-      {revisions.map((item, index) => {
-        const reasons = searchTerms(item.reasons).map(reason);
-        return <span key={item.revision_id || index}>
-          修订 {index + 1}：{revisionLabel(item)}{reasons.length ? `（${reasons.join("、")}）` : ""}
-        </span>;
-      })}
+      {/* Do not assign a rejected or unbound revision to an inferred search round. */}
+      {revisions.map((item, index) => item.revision_id && history.some(attempt => attempt.revision_id === item.revision_id)
+        ? null : <Revision key={item.revision_id || index} item={item} number={index + 1} />)}
       {status.stop_reason && <span>停止原因：{reason(status.stop_reason) || unavailable}</span>}
+      <FinalReport status={status} />
     </section>
   );
 }

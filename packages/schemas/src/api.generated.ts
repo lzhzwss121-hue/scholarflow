@@ -14,10 +14,23 @@ export interface components {
         "source_id": string;
         "external_data_sent"?: boolean;
       };
+    "AgentBudgetUsage": {
+        "steps_executed": number;
+        "max_steps": number;
+        "model_calls": number;
+        "max_model_calls": number;
+        "plan_revision_count": number;
+        "max_replans": number;
+        "runtime_seconds_used": number;
+        "max_runtime_seconds": number;
+        "estimated_cost_usd"?: number | null;
+        "max_cost_usd"?: number | null;
+      };
     "AgentExecuteRequest": {
         "confirmed"?: boolean;
       };
     "AgentExecuteResponse": {
+        "budget_usage"?: components["schemas"]["AgentBudgetUsage"] | null;
         "action_mode"?: "model" | "local" | "fallback" | "unknown";
         "search_history"?: Array<components["schemas"]["AgentSearchAttempt"]>;
         "plan_revisions"?: Array<components["schemas"]["AgentRevisionSummary"]>;
@@ -88,6 +101,7 @@ export interface components {
         "reasons": Array<string>;
       };
     "AgentRunStatusResponse": {
+        "budget_usage"?: components["schemas"]["AgentBudgetUsage"] | null;
         "action_mode"?: "model" | "local" | "fallback" | "unknown";
         "search_history"?: Array<components["schemas"]["AgentSearchAttempt"]>;
         "plan_revisions"?: Array<components["schemas"]["AgentRevisionSummary"]>;

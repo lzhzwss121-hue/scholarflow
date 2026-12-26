@@ -511,6 +511,7 @@ def execute_response_from_status(
     status: AgentRunStatusResponse,
 ) -> AgentExecuteResponse:
     return AgentExecuteResponse(
+        budget_usage=status.budget_usage,
         action_mode=status.action_mode,
         search_history=status.search_history,
         plan_revisions=status.plan_revisions,

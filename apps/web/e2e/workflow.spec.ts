@@ -3282,10 +3282,12 @@ test("background hydration preserves scroll while real route changes reset it", 
   const hydrationCountBeforeRefresh = artifactHydrations;
   await expect.poll(() => artifactHydrations, { timeout: 7000 }).toBeGreaterThan(hydrationCountBeforeRefresh);
   await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeGreaterThan(preservedTop - 80);
+  console.log("Direction Review hydration: scrollTop", preservedTop, "->", await main.evaluate(el => el.scrollTop));
 
   await page.locator(".workflow-step", { hasText: "Paper Table" }).click();
   await expect(page).toHaveURL(/#paper-table/);
   await expect.poll(() => main.evaluate((element) => element.scrollTop)).toBeLessThan(10);
+  console.log("Paper Table route: scrollTop", await main.evaluate(el => el.scrollTop));
 
   await page.locator(".workflow-step", { hasText: "Direction Review" }).click();
   await page

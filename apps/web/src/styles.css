@@ -7688,7 +7688,7 @@ td a {
   }
 
   .workflow-shell .paper-search-strip {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .workflow-shell .paper-search-strip > button {

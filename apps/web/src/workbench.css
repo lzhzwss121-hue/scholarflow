@@ -13,7 +13,7 @@
   --sf-border-soft: #e6ece7;
 }
 
-.workflow-shell :is(button, select, textarea, a, input):focus-visible {
+.workflow-shell :is(button, select, textarea, a, input, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--sf-action);
   outline-offset: 2px;
 }
